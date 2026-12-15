@@ -1,0 +1,638 @@
+[
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true,
+   "title": "Memory overview"
+  },
+  "description": "Start here. Returns the MEMORY.md guide/index written by the user, memory topics, recently changed notes, top tags and open tasks due soon.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {},
+   "required": [],
+   "type": "object"
+  },
+  "name": "memory_overview",
+  "title": "Memory overview"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true,
+   "title": "Search notes"
+  },
+  "description": "Searches all notes by words and — when semantic search is configured — by meaning (results marked ≈). Diacritics are ignored (seker finds şeker). Filters: tag:name, path:Folder, \"exact phrase\". Use this to recall what the user told you before.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "limit": {
+     "default": 10,
+     "maximum": 50,
+     "minimum": 1,
+     "type": "integer"
+    },
+    "mode": {
+     "default": "auto",
+     "enum": [
+      "auto",
+      "keyword",
+      "semantic"
+     ],
+     "type": "string"
+    },
+    "query": {
+     "description": "Search words and optional filters, e.g. 'docker caddy tag:server'",
+     "type": "string"
+    }
+   },
+   "required": [
+    "query"
+   ],
+   "type": "object"
+  },
+  "name": "search_notes",
+  "title": "Search notes"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true,
+   "title": "Read note"
+  },
+  "description": "Returns the full Markdown of a note with its hash (for safe edits), tags and the notes linking to it.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "path": {
+     "description": "Note path relative to the vault, e.g. 'Projects/MindCrab.md' (.md optional). A note name or title also works.",
+     "type": "string"
+    }
+   },
+   "required": [
+    "path"
+   ],
+   "type": "object"
+  },
+  "name": "read_note",
+  "title": "Read note"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true,
+   "title": "List notes"
+  },
+  "description": "Lists notes, optionally inside a folder, alphabetically or by most recently changed.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "folder": {
+     "description": "Optional folder, e.g. 'Memory'",
+     "type": "string"
+    },
+    "limit": {
+     "default": 100,
+     "maximum": 500,
+     "minimum": 1,
+     "type": "integer"
+    },
+    "recent": {
+     "default": false,
+     "type": "boolean"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "name": "list_notes",
+  "title": "List notes"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true,
+   "title": "Get links"
+  },
+  "description": "The knowledge graph around a note: backlinks (with context), outgoing links and unlinked mentions.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "path": {
+     "description": "Note path relative to the vault, e.g. 'Projects/MindCrab.md' (.md optional). A note name or title also works.",
+     "type": "string"
+    }
+   },
+   "required": [
+    "path"
+   ],
+   "type": "object"
+  },
+  "name": "get_links",
+  "title": "Get links"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true,
+   "title": "Related notes"
+  },
+  "description": "Notes closest in meaning to the given note (needs semantic search). Good for finding context the user never linked.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "limit": {
+     "default": 8,
+     "maximum": 30,
+     "minimum": 1,
+     "type": "integer"
+    },
+    "path": {
+     "description": "Note path relative to the vault, e.g. 'Projects/MindCrab.md' (.md optional). A note name or title also works.",
+     "type": "string"
+    }
+   },
+   "required": [
+    "path"
+   ],
+   "type": "object"
+  },
+  "name": "related_notes",
+  "title": "Related notes"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true,
+   "title": "List tags"
+  },
+  "description": "All tags with note counts.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {},
+   "required": [],
+   "type": "object"
+  },
+  "name": "list_tags",
+  "title": "List tags"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true,
+   "title": "Query notes (bases)"
+  },
+  "description": "Structured query over note frontmatter, like a database: filter by folder/tag/conditions, pick columns, sort. Conditions look like 'rating >= 4', 'status != done', 'has author', 'tags contains book'. Built-in fields: title, path, folder, name, tags, modified.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "columns": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "from": {
+     "description": "Folder",
+     "type": "string"
+    },
+    "limit": {
+     "default": 50,
+     "maximum": 500,
+     "minimum": 1,
+     "type": "integer"
+    },
+    "sort": {
+     "description": "Field, '-' prefix for descending, e.g. '-rating'",
+     "type": "string"
+    },
+    "tag": {
+     "type": "string"
+    },
+    "where": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "name": "query_notes",
+  "title": "Query notes (bases)"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true,
+   "title": "List tasks"
+  },
+  "description": "Checkbox tasks from all notes (Obsidian Tasks syntax: 📅 due, ⏳ scheduled, ✅ done). Sorted by due date.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "due_before": {
+     "description": "YYYY-MM-DD",
+     "type": "string"
+    },
+    "folder": {
+     "type": "string"
+    },
+    "query": {
+     "description": "Text filter",
+     "type": "string"
+    },
+    "status": {
+     "default": "open",
+     "enum": [
+      "open",
+      "done",
+      "all"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "name": "list_tasks",
+  "title": "List tasks"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true,
+   "title": "Note history"
+  },
+  "description": "Earlier versions of a note (who changed it and when). Pass revision_id to read that version's content.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "path": {
+     "description": "Note path relative to the vault, e.g. 'Projects/MindCrab.md' (.md optional). A note name or title also works.",
+     "type": "string"
+    },
+    "revision_id": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "path"
+   ],
+   "type": "object"
+  },
+  "name": "note_history",
+  "title": "Note history"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false,
+   "title": "Journal note"
+  },
+  "description": "Reads the journal note for a day (default today), an ISO week or a month. With 'append', adds text to it (created if missing) — use for a log of what happened or was decided.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "append": {
+     "description": "Optional Markdown to append (write access required)",
+     "type": "string"
+    },
+    "date": {
+     "description": "YYYY-MM-DD, default today",
+     "type": "string"
+    },
+    "period": {
+     "default": "day",
+     "enum": [
+      "day",
+      "week",
+      "month"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "name": "daily_note",
+  "title": "Journal note"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true,
+   "title": "Review memory"
+  },
+  "description": "Finds facts in the memory folder that repeat each other and facts older than six months, so you can merge or refresh them with edit_note (ask the user when unsure).",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {},
+   "required": [],
+   "type": "object"
+  },
+  "name": "memory_review",
+  "title": "Review memory"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false,
+   "title": "Remember a fact"
+  },
+  "description": "Saves one durable fact about the user or their world as a dated bullet in Memory/<topic>.md. Keep it to one self-contained sentence. Reuse an existing topic (see memory_overview). On some connections facts wait for the user's approval first.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "fact": {
+     "type": "string"
+    },
+    "tags": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "topic": {
+     "description": "Topic note name, e.g. 'Preferences', 'Servers', 'People'. Default: Inbox",
+     "type": "string"
+    }
+   },
+   "required": [
+    "fact"
+   ],
+   "type": "object"
+  },
+  "name": "remember",
+  "title": "Remember a fact"
+ },
+ {
+  "annotations": {
+   "destructiveHint": true,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false,
+   "title": "Write note"
+  },
+  "description": "Creates a note or replaces its whole content. Prefer edit_note/append_to_note for changes to existing notes. Folders are created automatically.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "content": {
+     "type": "string"
+    },
+    "expected_hash": {
+     "description": "Optional. The hash from read_note; the write fails if the note changed since. Use 'new' to require that the note does not exist yet.",
+     "type": "string"
+    },
+    "path": {
+     "description": "Note path relative to the vault, e.g. 'Projects/MindCrab.md' (.md optional). A note name or title also works.",
+     "type": "string"
+    }
+   },
+   "required": [
+    "path",
+    "content"
+   ],
+   "type": "object"
+  },
+  "name": "write_note",
+  "title": "Write note"
+ },
+ {
+  "annotations": {
+   "destructiveHint": true,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false,
+   "title": "Edit note"
+  },
+  "description": "Replaces one exact occurrence of old_text with new_text. old_text must match exactly once. Empty new_text deletes.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "expected_hash": {
+     "description": "Optional. The hash from read_note; the write fails if the note changed since. Use 'new' to require that the note does not exist yet.",
+     "type": "string"
+    },
+    "new_text": {
+     "type": "string"
+    },
+    "old_text": {
+     "type": "string"
+    },
+    "path": {
+     "description": "Note path relative to the vault, e.g. 'Projects/MindCrab.md' (.md optional). A note name or title also works.",
+     "type": "string"
+    }
+   },
+   "required": [
+    "path",
+    "old_text",
+    "new_text"
+   ],
+   "type": "object"
+  },
+  "name": "edit_note",
+  "title": "Edit note"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false,
+   "title": "Append to note"
+  },
+  "description": "Appends Markdown to the end of a note, or to the end of a heading's section. Creates the note (and the heading) if missing.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "heading": {
+     "type": "string"
+    },
+    "path": {
+     "description": "Note path relative to the vault, e.g. 'Projects/MindCrab.md' (.md optional). A note name or title also works.",
+     "type": "string"
+    },
+    "text": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "path",
+    "text"
+   ],
+   "type": "object"
+  },
+  "name": "append_to_note",
+  "title": "Append to note"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false,
+   "title": "Add task"
+  },
+  "description": "Adds a checkbox task (with optional due date) to a note — by default under 'Tasks' in today's journal.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "due": {
+     "description": "YYYY-MM-DD",
+     "type": "string"
+    },
+    "path": {
+     "description": "Optional note to add it to",
+     "type": "string"
+    },
+    "text": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "text"
+   ],
+   "type": "object"
+  },
+  "name": "add_task",
+  "title": "Add task"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false,
+   "title": "Complete / reopen task"
+  },
+  "description": "Toggles a task's checkbox. Identify it by path plus line (from list_tasks) or by a unique piece of its text.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "line": {
+     "type": "integer"
+    },
+    "path": {
+     "description": "Note path relative to the vault, e.g. 'Projects/MindCrab.md' (.md optional). A note name or title also works.",
+     "type": "string"
+    },
+    "text": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "path"
+   ],
+   "type": "object"
+  },
+  "name": "complete_task",
+  "title": "Complete / reopen task"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false,
+   "title": "Move / rename note"
+  },
+  "description": "Renames or moves a note — or a whole folder — and updates every [[link]] that points to the moved notes.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "from": {
+     "description": "Note path relative to the vault, e.g. 'Projects/MindCrab.md' (.md optional). A note name or title also works.",
+     "type": "string"
+    },
+    "to": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "from",
+    "to"
+   ],
+   "type": "object"
+  },
+  "name": "move_note",
+  "title": "Move / rename note"
+ },
+ {
+  "annotations": {
+   "destructiveHint": true,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false,
+   "title": "Delete note"
+  },
+  "description": "Moves a note to the vault trash. Only do this when the user asks. It can be restored from history.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "path": {
+     "description": "Note path relative to the vault, e.g. 'Projects/MindCrab.md' (.md optional). A note name or title also works.",
+     "type": "string"
+    }
+   },
+   "required": [
+    "path"
+   ],
+   "type": "object"
+  },
+  "name": "delete_note",
+  "title": "Delete note"
+ },
+ {
+  "annotations": {
+   "destructiveHint": true,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false,
+   "title": "Restore revision"
+  },
+  "description": "Restores a note to an earlier version from note_history.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "revision_id": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "revision_id"
+   ],
+   "type": "object"
+  },
+  "name": "restore_revision",
+  "title": "Restore revision"
+ }
+]

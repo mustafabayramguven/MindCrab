@@ -54,6 +54,8 @@ pub struct App {
     embed_error: Mutex<Option<String>>,
     vcache: Mutex<VecCache>,
     pub(crate) ignore_cache: Mutex<IgnoreCache>,
+    /// Live change feed for `/api/events` (JSON lines).
+    pub events: tokio::sync::broadcast::Sender<String>,
 }
 
 type IgnoreCache = (
@@ -132,6 +134,7 @@ impl App {
             embed_error: Mutex::new(None),
             vcache: Mutex::new(None),
             ignore_cache: Mutex::new((None, None)),
+            events: tokio::sync::broadcast::channel(512).0,
         })
     }
 
@@ -150,6 +153,17 @@ impl App {
 
     pub fn set_waker(&self, w: Waker) {
         *self.waker.lock().unwrap_or_else(|p| p.into_inner()) = w;
+    }
+
+    /// Tells live clients that something changed.
+    pub fn emit(&self, kind: &str, path: &str, source: &str) {
+        self.emit_json(serde_json::json!({"type": kind, "path": path, "source": source}));
+    }
+
+    pub fn emit_json(&self, v: Value) {
+        if self.events.receiver_count() > 0 {
+            let _ = self.events.send(v.to_string());
+        }
     }
 
     fn wake(&self) {
@@ -272,6 +286,7 @@ impl App {
         drop(idx);
         if changed + removed > 0 {
             self.wake();
+            self.emit("sync", "", "external");
         }
         Ok((changed, removed))
     }
@@ -331,9 +346,12 @@ impl App {
                 if idx.upsert(rel, &content, m.size as i64, m.mtime, "external")? {
                     drop(idx);
                     self.wake();
+                    self.emit("note", rel, "external");
                 }
             } else if idx.note_state(rel)?.is_some() {
                 idx.remove(rel, "external")?;
+                drop(idx);
+                self.emit("delete", rel, "external");
             }
         } else if abs.is_file() {
             let m = self.vault.meta(rel).context("stat")?;
@@ -492,6 +510,9 @@ impl App {
         }
         drop(idx);
         self.wake();
+        if changed {
+            self.emit("note", path, source);
+        }
         Ok(index::hash(content))
     }
 
@@ -610,6 +631,8 @@ impl App {
         self.vault.trash(&path)?;
         let idx = self.idx_mut_remove(&path, source)?;
         idx.log_activity(source, "delete", &path, idx.last_rev_for(&path)?, None)?;
+        drop(idx);
+        self.emit("delete", &path, source);
         Ok(())
     }
 
@@ -682,6 +705,7 @@ impl App {
             idx.log_activity(source, "move", to, None, Some(from))?;
         }
         self.wake();
+        self.emit_json(serde_json::json!({"type": "move", "from": from, "path": to, "source": source}));
 
         let new_stem = note::stem(to).to_string();
         let stem_unique = self.idx().resolve_link("", &new_stem)?.as_deref() == Some(to);

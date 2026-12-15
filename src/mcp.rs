@@ -20,7 +20,8 @@ const INSTRUCTIONS: &str = "MindCrab is the user's personal Markdown notebook an
 At the start of a conversation where past context could help, call memory_overview. \
 Search (search_notes) before writing so you update existing notes instead of creating duplicates. \
 Use remember for small durable facts, append_to_note/edit_note for targeted changes, and write_note only for new notes or full rewrites (pass expected_hash). \
-Tasks: list_tasks / add_task / complete_task. Structured data in frontmatter can be queried with query_notes. \
+Tasks: list_tasks / add_task / complete_task. Change one part of a note with edit_section; keep tracked data in smart tables (create_table / update_table); \
+leave remarks with add_comment and propose careful edits with suggest_edit; save designs and HTML pages with write_artifact. See formatting_guide for charts, chips and embeds. Structured data in frontmatter can be queried with query_notes. \
 Link related notes with [[wikilinks]] and group with #tags. Write in the user's language. \
 Some notes are private to the user and are not visible to you — don't ask about them. \
 Never store secrets (passwords, API keys, card or ID numbers). All changes are versioned and can be restored.";
@@ -356,6 +357,17 @@ fn build_tool_defs(read_only: bool) -> Vec<Value> {
             false,
         ),
     ];
+    tools.extend([
+        tool("read_table", "Read table",
+            "Reads the smart tables of a note as JSON: columns with their types (select options, checkbox, date, rating…) and rows. Use the table id or position with update_table.",
+            schema(json!({"path": path, "table": {"type": "string", "description": "Optional table id or 0-based position; default: all tables"}}), &["path"]), true, false),
+        tool("list_comments", "List comments",
+            "Lists the comment threads on a note (quoted text, comments, replies, who wrote them). The user may leave comments for you to act on.",
+            schema(json!({"path": path, "include_resolved": {"type": "boolean", "default": false}}), &["path"]), true, false),
+        tool("formatting_guide", "Formatting guide",
+            "Explains MindCrab's rich Markdown: smart tables with typed columns, charts, HTML designs/artifacts, embeds, callouts, toggles, date and @mention chips. Read before writing rich content.",
+            schema(json!({}), &[]), true, false),
+    ]);
     if read_only {
         return tools;
     }
@@ -391,6 +403,59 @@ fn build_tool_defs(read_only: bool) -> Vec<Value> {
         tool("restore_revision", "Restore revision",
             "Restores a note to an earlier version from note_history.",
             schema(json!({"revision_id": {"type": "integer"}}), &["revision_id"]), false, true),
+        tool("edit_section", "Edit section",
+            "Changes the part of a note under a heading without rewriting the note: append/prepend to the section's own text, replace it, insert new content after the whole section (subsections included) or delete the section.",
+            schema(json!({
+                "path": path,
+                "heading": {"type": "string", "description": "Heading text, any level, case-insensitive (without #)"},
+                "action": {"type": "string", "enum": ["append", "prepend", "replace", "insert_after", "delete"]},
+                "text": {"type": "string", "description": "Markdown (not needed for delete)"},
+                "expected_hash": hash
+            }), &["path", "heading", "action"]), false, false),
+        tool("create_table", "Create table",
+            "Adds a smart table to a note (created if missing), at the end or under a heading. Column types: text, number, select (one colored option, e.g. a status), multi, checkbox, date (YYYY-MM-DD), rating (0-5), url, person.",
+            schema(json!({
+                "path": path,
+                "id": {"type": "string", "description": "Short id to refer to the table later, e.g. 'videos'"},
+                "columns": {"type": "array", "items": {"type": ["string", "object"]}, "description": "Names, or {name, type, options} — options for select/multi: ['Idea','Filming','Published']"},
+                "rows": {"type": "array", "items": {"type": ["object", "array"]}, "description": "Rows as {column: value}"},
+                "heading": {"type": "string", "description": "Optional heading to put it under"}
+            }), &["path", "columns"]), false, false),
+        tool("update_table", "Update table",
+            "Changes a smart table with operations, applied in order: {op:'set', row, values:{col: value}} · {op:'add_row', values, at?} · {op:'delete_row', row} · {op:'move_row', row, to} · {op:'add_column', name, type?, options?} · {op:'set_column', name, rename?, type?, options?} · {op:'delete_column', name} · {op:'sort', by, desc?}. A row is a 0-based index, a first-column value or {column: value}. Unknown select values become new options.",
+            schema(json!({
+                "path": path,
+                "table": {"type": "string", "description": "Table id or 0-based position (default: the first table)"},
+                "ops": {"type": "array", "items": {"type": "object"}},
+                "expected_hash": hash
+            }), &["path", "ops"]), false, false),
+        tool("add_comment", "Comment",
+            "Leaves a comment on a note for the user — on specific words (quote) or the whole note — or replies to a thread (reply_to). Good for questions and review remarks that shouldn't change the text.",
+            schema(json!({
+                "path": path,
+                "body": {"type": "string"},
+                "quote": {"type": "string", "description": "Exact words of the note the comment is about"},
+                "reply_to": {"type": "integer", "description": "Comment id to reply to (path is then ignored)"}
+            }), &["body"]), false, false),
+        tool("resolve_comment", "Resolve comment",
+            "Marks a comment thread as resolved (or reopens it), e.g. after doing what it asked.",
+            schema(json!({"id": {"type": "integer"}, "resolved": {"type": "boolean", "default": true}}), &["id"]), false, false),
+        tool("suggest_edit", "Suggest edit",
+            "Proposes a change instead of making it: the user sees old → new in the note and accepts or rejects it. Use when the user asked for suggestions or for edits to text they wrote carefully.",
+            schema(json!({
+                "path": path,
+                "old_text": {"type": "string", "description": "Exact text to replace, unique in the note"},
+                "new_text": {"type": "string"},
+                "reason": {"type": "string", "description": "One short line on why"}
+            }), &["path", "old_text", "new_text"]), false, false),
+        tool("write_artifact", "Write HTML artifact",
+            "Saves a self-contained HTML page (a design, mockup, mini app, chart page) into the vault. It is shown live, sandboxed, wherever a note embeds it with ![[name.html]]; pass embed_in to add that embed to a note.",
+            schema(json!({
+                "path": {"type": "string", "description": "e.g. 'Designs/Landing.html'"},
+                "html": {"type": "string"},
+                "embed_in": {"type": "string", "description": "Optional note to append the embed to"},
+                "height": {"type": "integer", "description": "Optional embed height in px"}
+            }), &["path", "html"]), false, false),
     ]);
     tools
 }
@@ -1158,6 +1223,111 @@ pub fn call_tool(app: &App, session: &Session, name: &str, a: &Value) -> Result<
                 r.path, r.hash
             );
         }
+        "read_table" => {
+            let p = readable(app, &v, req(a, "path")?)?;
+            let (p, hash, all) = app.tables(&p)?;
+            if all.is_empty() {
+                let _ = write!(out, "{p} has no table (hash {hash}).");
+            } else {
+                let pick: Vec<&crate::tables::Table> = match s(a, "table") {
+                    Some(w) => vec![crate::tables::pick(&all, Some(w)).map_err(AppError::BadRequest)?],
+                    None => all.iter().collect(),
+                };
+                let j: Vec<Value> = pick.iter().map(|t| t.to_json()).collect();
+                let _ = write!(out, "{p} (hash {hash})\n{}", serde_json::to_string_pretty(&j).unwrap_or_default());
+            }
+        }
+        "list_comments" => {
+            let p = readable(app, &v, req(a, "path")?)?;
+            let all = app.list_comments(&p, a["include_resolved"].as_bool().unwrap_or(false))?;
+            if all.is_empty() {
+                let _ = write!(out, "No open comments on {p}.");
+            }
+            for c in all.iter().filter(|c| c.parent.is_none()) {
+                let _ = writeln!(
+                    out,
+                    "## Thread {}{} — {} · {}",
+                    c.id,
+                    if c.resolved.is_some() { " (resolved)" } else { "" },
+                    c.author,
+                    fmt_time(c.ts)
+                );
+                if !c.quote.is_empty() {
+                    let _ = writeln!(out, "> {}", c.quote.replace('\n', "\n> "));
+                }
+                let _ = writeln!(out, "{}", c.body);
+                for r in all.iter().filter(|r| r.parent == Some(c.id)) {
+                    let _ = writeln!(out, "  ↳ #{} {} · {}: {}", r.id, r.author, fmt_time(r.ts), r.body);
+                }
+                out.push('\n');
+            }
+        }
+        "formatting_guide" => out.push_str(crate::docs::FORMATTING_GUIDE),
+        "edit_section" => {
+            let p = writable(app, &v, req(a, "path")?)?;
+            let w = app.edit_section(&p, req(a, "heading")?, req(a, "action")?, s(a, "text").unwrap_or(""), s(a, "expected_hash"), &src)?;
+            let _ = write!(out, "Updated {} (hash {}).", w.path, w.hash);
+        }
+        "create_table" => {
+            let p = writable(app, &v, req(a, "path")?)?;
+            let w = app.create_table(&p, s(a, "id"), &a["columns"], &a["rows"], s(a, "heading"), &src)?;
+            let _ = write!(out, "Added the table to {} (hash {}).", w.path, w.hash);
+        }
+        "update_table" => {
+            let p = writable(app, &v, req(a, "path")?)?;
+            let ops = a["ops"].as_array().cloned().unwrap_or_default();
+            let (w, t) = app.update_table(&p, s(a, "table"), &ops, s(a, "expected_hash"), &src)?;
+            let _ = write!(out, "Updated the table in {} (hash {}).\n{}", w.path, w.hash, serde_json::to_string(&t.to_json()).unwrap_or_default());
+        }
+        "add_comment" => {
+            let c = match a["reply_to"].as_i64() {
+                Some(id) => {
+                    let root = app.idx().comment(id)?.ok_or_else(|| AppError::NotFound(format!("comment {id} not found")))?;
+                    if !v.can_read(&root.path) {
+                        return Err(AppError::NotFound(format!("comment {id} not found")));
+                    }
+                    check_writable(app, &v, &root.path, &root.path)?;
+                    app.add_comment("", Some(id), "", "", "", req(a, "body")?, &src)?
+                }
+                None => {
+                    let p = writable(app, &v, req(a, "path")?)?;
+                    app.add_comment(&p, None, s(a, "quote").unwrap_or(""), "", "", req(a, "body")?, &src)?
+                }
+            };
+            let _ = write!(out, "Comment {} added to {}.", c.id, c.path);
+        }
+        "resolve_comment" => {
+            let id = a["id"].as_i64().ok_or_else(|| AppError::BadRequest("missing argument: id".into()))?;
+            let c = app.idx().comment(id)?.filter(|c| v.can_read(&c.path)).ok_or_else(|| AppError::NotFound(format!("comment {id} not found")))?;
+            check_writable(app, &v, &c.path, &c.path)?;
+            let on = a["resolved"].as_bool().unwrap_or(true);
+            app.resolve_comment(id, on, &src)?;
+            let _ = write!(out, "Thread {} {}.", c.parent.unwrap_or(c.id), if on { "resolved" } else { "reopened" });
+        }
+        "suggest_edit" => {
+            let p = writable(app, &v, req(a, "path")?)?;
+            let sg = app.suggest(&p, req(a, "old_text")?, a["new_text"].as_str().unwrap_or(""), s(a, "reason").unwrap_or(""), &src)?;
+            let _ = write!(out, "Suggestion {} is waiting for the user's decision in {}.", sg.id, sg.path);
+        }
+        "write_artifact" => {
+            let asked = req(a, "path")?;
+            let mut hp = asked.trim().to_string();
+            if !hp.to_lowercase().ends_with(".html") && !hp.to_lowercase().ends_with(".htm") {
+                hp.push_str(".html");
+            }
+            let hp = Vault::clean(&hp).map_err(bad_path)?;
+            check_writable(app, &v, &hp, asked)?;
+            let p = app.write_artifact(&hp, req(a, "html")?, &src)?;
+            let _ = write!(out, "Saved {p}.");
+            if let Some(note) = s(a, "embed_in") {
+                let np = writable(app, &v, note)?;
+                let size = a["height"].as_i64().map(|h| format!("|{}", h.clamp(80, 4000))).unwrap_or_default();
+                let w = app.append(&np, &format!("![[{p}{size}]]"), None, &src)?;
+                let _ = write!(out, " Embedded in {} (hash {}).", w.path, w.hash);
+            } else {
+                let _ = write!(out, " Embed it in a note with ![[{p}]].");
+            }
+        }
         other => return Err(AppError::BadRequest(format!("unknown tool: {other}"))),
     }
     Ok(out)
@@ -1167,6 +1337,24 @@ pub fn call_tool(app: &App, session: &Session, name: &str, a: &Value) -> Result<
 mod tests {
     use super::*;
     use crate::app::Settings;
+
+    /// Clients connected to v0.4 keep working: every tool they know still
+    /// exists, with the same name, input schema and hints. New tools may be added.
+    #[test]
+    fn v04_tools_unchanged() {
+        let old: Vec<Value> =
+            serde_json::from_str(include_str!("../tests/fixtures/mcp_tools_v0.4.json")).unwrap();
+        let now = tool_defs(false);
+        assert_eq!(old.len(), 21);
+        for t in &old {
+            let cur = now
+                .iter()
+                .find(|c| c["name"] == t["name"])
+                .unwrap_or_else(|| panic!("tool {} removed", t["name"]));
+            assert_eq!(cur["inputSchema"], t["inputSchema"], "{} schema", t["name"]);
+            assert_eq!(cur["annotations"], t["annotations"], "{} hints", t["name"]);
+        }
+    }
 
     fn setup(read_only: bool) -> (tempfile::TempDir, App, Session) {
         let d = tempfile::tempdir().unwrap();
@@ -1186,6 +1374,43 @@ mod tests {
             res["content"][0]["text"].as_str().unwrap().to_string(),
             res["isError"].as_bool().unwrap(),
         )
+    }
+
+    #[test]
+    fn docs_tools() {
+        let (_d, app, mut s) = setup(false);
+        let (t, e) = call(&app, &mut s, "create_table", json!({"path":"Shorts","id":"videos","columns":[{"name":"Video"},{"name":"Durum","type":"select","options":["Fikir","Yayında"]},{"name":"Bitti","type":"checkbox"}],"rows":[{"Video":"SCP-173","Durum":"Fikir"}],"heading":"Videolar"}));
+        assert!(!e, "{t}");
+        let (t, e) = call(&app, &mut s, "update_table", json!({"path":"Shorts","table":"videos","ops":[{"op":"set","row":"SCP-173","values":{"Durum":"Yayında","Bitti":true}},{"op":"add_row","values":{"Video":"SCP-096"}}]}));
+        assert!(!e, "{t}");
+        let (t, _) = call(&app, &mut s, "read_table", json!({"path":"Shorts"}));
+        assert!(t.contains("\"Bitti\": true") && t.contains("SCP-096"), "{t}");
+        let (t, e) = call(&app, &mut s, "edit_section", json!({"path":"Shorts","heading":"Videolar","action":"prepend","text":"Liste:"}));
+        assert!(!e, "{t}");
+        let (t, e) = call(&app, &mut s, "add_comment", json!({"path":"Shorts","quote":"Liste:","body":"Bu başlık iyi mi?"}));
+        assert!(!e, "{t}");
+        let (t, _) = call(&app, &mut s, "list_comments", json!({"path":"Shorts"}));
+        assert!(t.contains("> Liste:") && t.contains("Bu başlık iyi mi?"), "{t}");
+        let (t, e) = call(&app, &mut s, "suggest_edit", json!({"path":"Shorts","old_text":"Liste:","new_text":"Videolar listesi:","reason":"daha açık"}));
+        assert!(!e, "{t}");
+        assert_eq!(app.list_suggestions(None, true).unwrap().len(), 1);
+        let (t, e) = call(&app, &mut s, "write_artifact", json!({"path":"Designs/Kart","html":"<h1>Kart</h1>","embed_in":"Shorts","height":500}));
+        assert!(!e, "{t}");
+        assert!(app.vault.read("Shorts.md").unwrap().contains("![[Designs/Kart.html|500]]"));
+        let (t, _) = call(&app, &mut s, "formatting_guide", json!({}));
+        assert!(t.contains("```chart"));
+        // Hidden notes stay hidden from the new tools too.
+        app.write_note("Gizli.md", "---\nai: false\n---\n| a |\n|---|\n| 1 |\n", None, "web").unwrap();
+        let (t, e) = call(&app, &mut s, "read_table", json!({"path":"Gizli"}));
+        assert!(e && t.contains("no note matches"), "{t}");
+        let (_, e) = call(&app, &mut s, "add_comment", json!({"path":"Gizli","body":"x"}));
+        assert!(e);
+        // Read-only connections get the read tools only.
+        let (_d2, app2, mut ro) = setup(true);
+        let r = handle(&app2, &mut ro, json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"create_table","arguments":{"path":"X","columns":["a"]}}})).unwrap();
+        assert_eq!(r["error"]["code"], -32602);
+        let names: Vec<&str> = tool_defs(true).iter().filter_map(|t| t["name"].as_str()).collect();
+        assert!(names.contains(&"read_table") && !names.contains(&"update_table"));
     }
 
     #[test]
@@ -1209,7 +1434,7 @@ mod tests {
             json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
         )
         .unwrap();
-        assert_eq!(r["result"]["tools"].as_array().unwrap().len(), 21);
+        assert_eq!(r["result"]["tools"].as_array().unwrap().len(), 31);
         let r = handle(
             &app,
             &mut s,

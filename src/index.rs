@@ -297,6 +297,7 @@ impl Index {
             me.mark_reindexed()?; // fresh database: nothing to migrate
         }
         me.ensure_store_indexes()?;
+        me.migrate()?;
         Ok(me)
     }
 
@@ -659,6 +660,12 @@ impl Index {
             "UPDATE revisions SET path=?2 WHERE path=?1",
             params![from, to],
         )?;
+        for t in ["comments", "suggestions", "shares"] {
+            tx.execute(
+                &format!("UPDATE {t} SET path=?2 WHERE path=?1"),
+                params![from, to],
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }

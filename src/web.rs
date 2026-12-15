@@ -15,7 +15,7 @@ struct Assets;
 
 const CSP: &str = "default-src 'self'; img-src 'self' data: blob: https:; media-src 'self' https:; \
 style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self' data:; connect-src 'self'; \
-frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+frame-src 'self' https:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 
 /// Changes whenever any embedded asset changes, so the service worker refreshes its cache.
 static ASSET_VERSION: LazyLock<String> = LazyLock::new(|| {
