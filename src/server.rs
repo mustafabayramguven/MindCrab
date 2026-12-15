@@ -21,6 +21,9 @@ use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
+#[path = "docs_api.rs"]
+mod docs_api;
+
 const COOKIE: &str = "mindcrab_session";
 
 pub struct Config {
@@ -153,6 +156,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/remove-line", post(remove_line))
         .route("/preview", get(preview))
         .route("/canvas", get(get_canvas).put(put_canvas))
+        .merge(docs_api::routes())
         .layer(middleware::from_fn_with_state(shared.clone(), etag))
         .layer(middleware::from_fn_with_state(shared.clone(), require_auth))
         .route("/login", post(login))
@@ -173,6 +177,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
             "/mcp/{token}/",
             post(mcp_post_path).get(mcp_get).delete(mcp_delete_path),
         )
+        .merge(docs_api::public_routes())
         .merge(crate::web::routes())
         .layer(DefaultBodyLimit::max(
             crate::vault::MAX_FILE_BYTES + 1024 * 1024,
@@ -408,13 +413,17 @@ async fn tree(State(st): St) -> ApiResult<Json<Value>> {
         let notes = idx.list(None, false, 1_000_000)?;
         let folders = idx.folders()?;
         let pending = idx.pending_count()?;
+        let files = idx.all_file_paths()?;
+        let suggestions = idx.pending_suggestion_count()?;
         drop(idx);
         Ok(Json(json!({
             "notes": notes,
             "folders": folders,
+            "files": files,
             "canvases": app.canvases()?,
             "hidden": app.ai_hidden_paths()?,
             "pending": pending,
+            "suggestions": suggestions,
         })))
     })
     .await

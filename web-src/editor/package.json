@@ -1,0 +1,17 @@
+{
+  "name": "mindcrab-editor-bundle",
+  "private": true,
+  "description": "Builds web/vendor/cm.js (CodeMirror 6) — run ./build.sh after changing dependencies",
+  "dependencies": {
+    "@codemirror/autocomplete": "^6",
+    "@codemirror/commands": "^6",
+    "@codemirror/lang-markdown": "^6",
+    "@codemirror/language": "^6",
+    "@codemirror/search": "^6",
+    "@codemirror/state": "^6",
+    "@codemirror/view": "^6",
+    "@lezer/highlight": "^1",
+    "@lezer/markdown": "^1",
+    "esbuild": "^0.25"
+  }
+}

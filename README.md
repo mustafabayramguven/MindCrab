@@ -28,6 +28,20 @@ One ~10 MB static binary, no database server, no CDN, no telemetry. Runs fine on
 
 ## Features
 
+**Docs-style editing (new in 1.0)**
+- **Live editor** (CodeMirror 6): Markdown formats itself as you type — marks hide away from the cursor, headings, lists, checkboxes, links, images, callouts and embeds show as they will look. Source and preview modes stay one click away
+- **`/` menu** for every block (headings, lists, to-dos, smart table, chart, callout, toggle, code, HTML/design, video embed, diagram, math, date, mention…) and a **formatting bubble** on selected text
+- **Smart tables**: typed columns — *status/select* with coloured chips, *multi-select*, *checkbox*, *date*, *number*, *rating* (★), *URL*, *person* — click a cell to change it, add/sort/filter rows, rename/retype columns, edit option colours. Saved as a normal Markdown table with a one-line schema comment, so Obsidian and git still read it
+- **Charts** from a table or inline CSV: bar, line, area, pie, donut — ```` ```chart ```` blocks, light/dark aware
+- **Designs & HTML artifacts**: `.html` files in the vault (e.g. a page or mockup made in Claude Design) show live inside notes with `![[Designs/Card.html|400]]`, open full-screen from the file tree, and run **sandboxed** (no access to your session or the API). ```` ```html ```` blocks render live too; ```` ```embed ```` and YouTube/Vimeo links embed pages and videos
+- **Comments**: select words → comment; threads with replies, emoji reactions and *resolve*; an AI can comment too (`add_comment`)
+- **Suggested edits**: an AI (or you) proposes a change, you see ~~old~~ → new in the note and accept or reject it
+- **Callouts** with titles and folding (`> [!warning]- Title`), `==highlights==`, **date chips** `@2026-12-15` (open that day's journal) and **mentions** `@[[Person]]`
+- **Note icon & cover image**, **outline** panel, and **tabs**: a note `Plan.md` with a folder `Plan/` shows its notes as tabs
+- **Share links**: a public, read-only page for one note (optionally expiring, revocable)
+- **Export**: Word (`.docx`), PDF (print), standalone HTML, Markdown
+- **Live updates**: when an AI or another device changes the open note, it updates instantly (server-sent events)
+
 **Notebook (Obsidian-compatible)**
 - `[[Wikilinks]]`, `[[Note|alias]]`, `[[Note#Heading]]`, embeds `![[image.png]]`, relative Markdown links
 - Rename / move a note **or a whole folder** → every link pointing at the moved notes is rewritten
@@ -171,8 +185,16 @@ bearer_token_env_var = "MINDCRAB_TOKEN"
 | `move_note` | Rename/move a note or folder and fix links |
 | `delete_note` | Move to trash |
 | `note_history` / `restore_revision` | List, read and restore earlier versions |
+| `edit_section` | Append / prepend / replace / delete the part of a note under a heading, or insert after it |
+| `read_table` / `create_table` / `update_table` | Smart tables as JSON; typed columns; set cells, add/move/delete rows, add/retype columns, sort |
+| `list_comments` / `add_comment` / `resolve_comment` | Read and answer the user's comments, comment on exact words, resolve threads |
+| `suggest_edit` | Propose a change the user accepts or rejects in the note |
+| `write_artifact` | Save an HTML page (design, mockup, mini app) and optionally embed it in a note |
+| `formatting_guide` | Syntax for smart tables, charts, embeds, callouts and chips |
 
 With `MINDCRAB_MCP_READ_ONLY=true` (or a read-only connection) only the read tools are exposed.
+
+The tools of 0.x keep their names and inputs (a test pins them), so existing MCP connections keep working after an upgrade.
 
 ### Privacy and per-AI access
 
@@ -194,6 +216,31 @@ vault/
 ```
 
 Edit `MEMORY.md` to tell assistants how *you* want them to use the vault (what to store, where, in which language). The server also sends short instructions on `initialize`.
+
+## Smart tables and charts
+
+A smart table is a pipe table with a schema comment right above it:
+
+```markdown
+<!-- mindcrab-table {"id":"videos","columns":{"Status":{"type":"select","options":[{"name":"Idea","color":"gray"},{"name":"Live","color":"green"}]},"Done":{"type":"checkbox"},"Date":{"type":"date"},"Score":{"type":"rating"}}} -->
+| Video | Status | Done | Date | Score |
+| --- | --- | --- | --- | --- |
+| SCP-173 | Live | [x] | 2026-12-01 | 5 |
+```
+
+Type `/table` in the editor to start one; everything else is point and click. A chart draws from it:
+
+````markdown
+```chart
+type: bar          # bar | line | area | pie | donut
+title: Views per video
+table: videos      # id or position in this note, or [[Other note]]#id
+x: Video
+y: Views           # columns (comma separated) or "count"
+```
+````
+
+or from inline CSV after a `---` line.
 
 ## Bases (table views)
 
@@ -284,7 +331,9 @@ Boolean variables accept `1/0`, `true/false`, `yes/no`, `on/off`.
 ## Security notes
 
 - Every path from the UI or an AI is normalised; `..`, absolute paths and hidden folders (`.mindcrab`, `.git`, `.obsidian`, `.trash`) are rejected.
-- Rendered Markdown is sanitised (ammonia); attachments are served with a sandboxing CSP and `nosniff`, HTML is never rendered.
+- Rendered Markdown is sanitised (ammonia); attachments are served with a sandboxing CSP and `nosniff`.
+- HTML artifacts and ```` ```html ```` blocks run in sandboxed iframes with an opaque origin (`Content-Security-Policy: sandbox`): they can't read the session cookie or call the API.
+- Share links are random 144-bit tokens; a shared page shows that one note and only the files it links to. Revoke a link and it stops working at once.
 - Tokens are compared in constant time; failed logins are slowed down. Use HTTPS when exposed to the internet.
 - MCP clients only get vault access — there is no shell or network tool.
 
@@ -296,6 +345,8 @@ cargo run -- --vault ./dev-vault
 ```
 
 The web UI lives in `web/` (plain ES modules, no build step) and is embedded into the binary at compile time.
+The one bundled dependency, CodeMirror, is prebuilt into `web/vendor/cm.js`; `web-src/editor/build.sh` rebuilds it.
+`web-src/icons.py` adds Material Symbols the UI uses to `web/icons.js`, `web-src/share_css.py` regenerates the share page styles.
 
 ## Türkçe hızlı başlangıç
 
@@ -308,8 +359,10 @@ MindCrab, Rust ile yazılmış, kendi sunucunda çalışan Obsidian benzeri bir 
 5. **Ayarlar → Yapay zekâdan gizli** bölümünde istediğin klasörleri gizle (ya da nota `ai: false` yaz). **Bağlantılar** bölümünden her asistana ayrı, klasörle sınırlı ya da onaylı anahtar ver.
 6. Asistanlar önce `MEMORY.md` dosyasını okur. Küçük bilgileri `Memory/<Konu>.md` içine tarihli madde olarak kaydeder. Yaptıkları her değişiklik notun **Geçmiş** sekmesinde görünür ve geri alınabilir.
 
+**1.0 ile gelenler:** yazarken biçimlenen editör (`/` menüsü), durum çipli akıllı tablolar, tablodan grafik, notun içinde canlı görünen HTML tasarımlar (Claude Design çıktıları gibi), yorumlar ve öneriler (yapay zekâ da yorum/öneri bırakabilir), not ikonu ve kapak, sekmeler, salt okunur paylaşım linki, Word/PDF/HTML dışa aktarma ve yapay zekâ bir notu değiştirince anında güncellenen sayfa. Eski MCP bağlantıları aynen çalışır.
+
 Notlar düz `.md` dosyalarıdır. Var olan bir Obsidian kasasını da bağlayabilirsin, dışarıdan yapılan değişiklikler canlı olarak algılanır.
 
 ## License
 
-MIT. Bundled: [Material Symbols](https://github.com/google/material-design-icons) (Apache-2.0), [Roboto Flex](https://github.com/googlefonts/roboto-flex) (OFL-1.1, see `web/fonts/OFL.txt`), [KaTeX](https://katex.org) (MIT) and [Mermaid](https://mermaid.js.org) (MIT) — licenses in `web/vendor/`.
+MIT. Bundled: [Material Symbols](https://github.com/google/material-design-icons) (Apache-2.0), [Roboto Flex](https://github.com/googlefonts/roboto-flex) (OFL-1.1, see `web/fonts/OFL.txt`), [KaTeX](https://katex.org) (MIT) and [Mermaid](https://mermaid.js.org) (MIT) and [CodeMirror](https://codemirror.net) (MIT) — licenses in `web/vendor/`.

@@ -1,6 +1,9 @@
 mod app;
 mod bases;
+mod collab;
+mod docs;
 mod embed;
+mod export;
 mod features;
 mod index;
 mod mcp;
@@ -11,6 +14,7 @@ mod scope;
 mod seed;
 mod server;
 mod store;
+mod tables;
 mod tasks;
 mod vault;
 mod watch;
