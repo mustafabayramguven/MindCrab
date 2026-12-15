@@ -61,7 +61,7 @@ pub fn share_page(title: &str, body_html: &str, token: &str) -> String {
         .replace("href=\"#/n/", "data-href=\"#/n/");
     format!(
         "<!doctype html>\n<html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-<meta name=\"robots\" content=\"noindex\"><title>{t}</title>\
+<meta name=\"robots\" content=\"noindex\"><link rel=\"icon\" href=\"/icon.svg\"><title>{t}</title>\
 <link rel=\"stylesheet\" href=\"/vendor/katex/katex.min.css\"><link rel=\"stylesheet\" href=\"/share.css\">\
 <script type=\"module\" src=\"/share.js\"></script></head>\
 <body><main class=\"markdown\"><h1 class=\"doc-title\">{t}</h1>{body}</main>\

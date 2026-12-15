@@ -283,6 +283,16 @@ impl App {
                 let from = a.detail.clone().unwrap_or_default();
                 Ok(self.rename_note(&a.path, &from, &src)?.0)
             }
+            "artifact" => {
+                // An HTML artifact written over MCP: moves it to the trash.
+                if self.vault.exists(&a.path) {
+                    let _w = self.wlock();
+                    self.vault.trash(&a.path)?;
+                    self.idx().remove_file(&a.path)?;
+                    self.emit("file", &a.path, &src);
+                }
+                Ok(a.path)
+            }
             k => Err(AppError::BadRequest(format!("cannot undo '{k}'"))),
         }
     }
