@@ -413,13 +413,17 @@ async fn tree(State(st): St) -> ApiResult<Json<Value>> {
         let notes = idx.list(None, false, 1_000_000)?;
         let folders = idx.folders()?;
         let pending = idx.pending_count()?;
+        let files = idx.all_file_paths()?;
+        let suggestions = idx.pending_suggestion_count()?;
         drop(idx);
         Ok(Json(json!({
             "notes": notes,
             "folders": folders,
+            "files": files,
             "canvases": app.canvases()?,
             "hidden": app.ai_hidden_paths()?,
             "pending": pending,
+            "suggestions": suggestions,
         })))
     })
     .await

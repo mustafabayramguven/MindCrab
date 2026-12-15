@@ -64,7 +64,7 @@ pub fn share_page(title: &str, body_html: &str, token: &str) -> String {
 <meta name=\"robots\" content=\"noindex\"><title>{t}</title>\
 <link rel=\"stylesheet\" href=\"/vendor/katex/katex.min.css\"><link rel=\"stylesheet\" href=\"/share.css\">\
 <script type=\"module\" src=\"/share.js\"></script></head>\
-<body><main class=\"rendered\"><h1 class=\"doc-title\">{t}</h1>{body}</main>\
+<body><main class=\"markdown\"><h1 class=\"doc-title\">{t}</h1>{body}</main>\
 <footer>MindCrab</footer></body></html>\n",
         t = esc(title),
     )
@@ -124,7 +124,11 @@ impl Docx {
         if self.fmt.link {
             rpr.push_str("<w:color w:val=\"6750A4\"/><w:u w:val=\"single\"/>");
         }
-        let target = if self.in_cell { &mut self.cell } else { &mut self.runs };
+        let target = if self.in_cell {
+            &mut self.cell
+        } else {
+            &mut self.runs
+        };
         for (i, part) in text.split('\n').enumerate() {
             if i > 0 {
                 target.push_str("<w:r><w:br/></w:r>");
@@ -132,7 +136,11 @@ impl Docx {
             let _ = write!(
                 target,
                 "<w:r>{}<w:t xml:space=\"preserve\">{}</w:t></w:r>",
-                if rpr.is_empty() { String::new() } else { format!("<w:rPr>{rpr}</w:rPr>") },
+                if rpr.is_empty() {
+                    String::new()
+                } else {
+                    format!("<w:rPr>{rpr}</w:rPr>")
+                },
                 xml(part)
             );
         }
@@ -143,17 +151,27 @@ impl Docx {
             return;
         }
         let mut ppr = String::new();
-        let style = self.style.or(if self.quote > 0 { Some("Quote") } else { None });
+        let style = self
+            .style
+            .or(if self.quote > 0 { Some("Quote") } else { None });
         if let Some(s) = style {
             let _ = write!(ppr, "<w:pStyle w:val=\"{s}\"/>");
         }
         if !self.lists.is_empty() && self.style.is_none() {
-            let _ = write!(ppr, "<w:ind w:left=\"{}\" w:hanging=\"300\"/>", 360 * self.lists.len());
+            let _ = write!(
+                ppr,
+                "<w:ind w:left=\"{}\" w:hanging=\"300\"/>",
+                360 * self.lists.len()
+            );
         }
         let _ = write!(
             self.body,
             "<w:p>{}{}</w:p>",
-            if ppr.is_empty() { String::new() } else { format!("<w:pPr>{ppr}</w:pPr>") },
+            if ppr.is_empty() {
+                String::new()
+            } else {
+                format!("<w:pPr>{ppr}</w:pPr>")
+            },
             self.runs
         );
         self.runs.clear();
@@ -188,6 +206,7 @@ pub fn docx(app: &App, path: &str, content: &str) -> Result<Vec<u8>> {
         | Options::ENABLE_FOOTNOTES;
     // Smart-table schema comments and wikilinks read better as plain text.
     let body = strip_table_schemas(body);
+    let body = simplify_blocks(&body);
     let body = wikilinks_to_text(&body);
     let mut d = Docx {
         body: String::new(),
@@ -330,7 +349,11 @@ pub fn docx(app: &App, path: &str, content: &str) -> Result<Vec<u8>> {
                         d.body.push_str("<w:tr>");
                         for ci in 0..cols {
                             let c = row.get(ci).cloned().unwrap_or_default();
-                            let shade = if ri == 0 { "<w:shd w:val=\"clear\" w:fill=\"EEEAF4\"/>" } else { "" };
+                            let shade = if ri == 0 {
+                                "<w:shd w:val=\"clear\" w:fill=\"EEEAF4\"/>"
+                            } else {
+                                ""
+                            };
                             let _ = write!(
                                 d.body,
                                 "<w:tc><w:tcPr><w:tcW w:w=\"{w}\" w:type=\"dxa\"/>{shade}</w:tcPr><w:p>{c}</w:p></w:tc>"
@@ -372,9 +395,8 @@ pub fn docx(app: &App, path: &str, content: &str) -> Result<Vec<u8>> {
                 let t = h.trim().to_lowercase();
                 if t.starts_with("<br") {
                     d.run("\n");
-                } else if !t.starts_with("<!--") && !t.starts_with("</") && !t.starts_with('<') {
-                    d.run(&h);
                 } else if !t.starts_with("<!--") && !is_tag(&t) {
+                    // Text in angle brackets (`<x>`), not markup.
                     d.run(&h);
                 }
             }
@@ -392,6 +414,7 @@ pub fn docx(app: &App, path: &str, content: &str) -> Result<Vec<u8>> {
     z.add("[Content_Types].xml", CONTENT_TYPES.as_bytes());
     z.add("_rels/.rels", RELS.as_bytes());
     z.add("word/document.xml", document.as_bytes());
+    z.add("word/_rels/document.xml.rels", DOC_RELS.as_bytes());
     z.add("word/styles.xml", STYLES.as_bytes());
     z.add(
         "docProps/core.xml",
@@ -406,8 +429,15 @@ pub fn docx(app: &App, path: &str, content: &str) -> Result<Vec<u8>> {
 
 /// Looks like a real HTML tag (dropped from Word output) rather than text in angle brackets.
 fn is_tag(t: &str) -> bool {
-    const TAGS: &[&str] = &["span", "div", "b", "i", "u", "s", "sup", "sub", "mark", "a", "img", "kbd", "small", "font", "p", "em", "strong", "details", "summary", "iframe"];
-    let name: String = t.trim_start_matches(['<', '/']).chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+    const TAGS: &[&str] = &[
+        "span", "div", "b", "i", "u", "s", "sup", "sub", "mark", "a", "img", "kbd", "small",
+        "font", "p", "em", "strong", "details", "summary", "iframe",
+    ];
+    let name: String = t
+        .trim_start_matches(['<', '/'])
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric())
+        .collect();
     TAGS.contains(&name.as_str())
 }
 
@@ -423,19 +453,92 @@ fn strip_table_schemas(s: &str) -> String {
 
 fn wikilinks_to_text(s: &str) -> String {
     static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"!?\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]+))?\]\]").expect("re")
+        regex::Regex::new(r"(!?)\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]+))?\]\]").expect("re")
     });
     RE.replace_all(s, |c: &regex::Captures| {
-        c.get(2)
+        let target = c[2].trim();
+        if !c[1].is_empty() {
+            // Embeds (images, designs, notes) can't come along: name them.
+            return format!("[{}]", target.rsplit('/').next().unwrap_or(target));
+        }
+        c.get(3)
             .map(|m| m.as_str().to_string())
-            .unwrap_or_else(|| note::stem(c[1].trim()).to_string())
+            .unwrap_or_else(|| note::stem(target).to_string())
     })
     .into_owned()
+}
+
+/// Charts, HTML blocks and callout markers as plain text for Word.
+fn simplify_blocks(s: &str) -> String {
+    let mut out = Vec::new();
+    let mut lines = s.split('\n').peekable();
+    while let Some(l) = lines.next() {
+        let t = l.trim_start();
+        let lang = t.strip_prefix("```").map(str::trim);
+        if let Some(lang @ ("chart" | "html" | "embed" | "base")) = lang {
+            let mut body = Vec::new();
+            for b in lines.by_ref() {
+                if b.trim_start().starts_with("```") {
+                    break;
+                }
+                body.push(b);
+            }
+            let label = match lang {
+                "chart" => {
+                    let title = body
+                        .iter()
+                        .find_map(|b| b.trim().strip_prefix("title:"))
+                        .map(|x| x.trim().to_string())
+                        .unwrap_or_default();
+                    format!("[📊 {}]", if title.is_empty() { "Chart" } else { &title })
+                }
+                "embed" => format!("[{}]", body.first().map(|b| b.trim()).unwrap_or("")),
+                "html" => "[HTML]".to_string(),
+                _ => "[Base]".to_string(),
+            };
+            out.push(label);
+            continue;
+        }
+        static CALLOUT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"^(\s*>\s*)\[!([\w-]+)\][+-]?\s*(.*)$").expect("re")
+        });
+        if let Some(c) = CALLOUT.captures(l) {
+            let title = if c[3].trim().is_empty() {
+                let k = &c[2];
+                let mut ch = k.chars();
+                ch.next()
+                    .map(|f| f.to_uppercase().collect::<String>() + ch.as_str())
+                    .unwrap_or_default()
+            } else {
+                c[3].trim().to_string()
+            };
+            out.push(format!("{}**{}**", &c[1], title));
+            continue;
+        }
+        static HL: std::sync::LazyLock<regex::Regex> =
+            std::sync::LazyLock::new(|| regex::Regex::new(r"==([^=\n]+)==").expect("re"));
+        let mut line = HL.replace_all(l, "$1").into_owned();
+        if line.trim_start().starts_with('|') {
+            line = line
+                .replace("| [x] |", "| ☑ |")
+                .replace("| [X] |", "| ☑ |")
+                .replace("| [ ] |", "| ☐ |");
+            // Twice: a replacement consumes the `|` the next cell starts with.
+            line = line
+                .replace("| [x] |", "| ☑ |")
+                .replace("| [X] |", "| ☑ |")
+                .replace("| [ ] |", "| ☐ |");
+        }
+        out.push(line);
+    }
+    out.join("\n")
 }
 
 const CONTENT_TYPES: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>"#;
 
 const RELS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/></Relationships>"#;
+
+const DOC_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"#;
 
 const STYLES: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Calibri" w:cs="Calibri"/><w:sz w:val="22"/><w:szCs w:val="22"/><w:lang w:val="tr-TR"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="120" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:after="240"/></w:pPr><w:rPr><w:sz w:val="48"/><w:b/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:spacing w:before="360" w:after="120"/><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:sz w:val="36"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:spacing w:before="280" w:after="100"/><w:outlineLvl w:val="1"/></w:pPr><w:rPr><w:b/><w:sz w:val="30"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading3"><w:name w:val="heading 3"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:spacing w:before="240" w:after="80"/><w:outlineLvl w:val="2"/></w:pPr><w:rPr><w:b/><w:sz w:val="26"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading4"><w:name w:val="heading 4"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:outlineLvl w:val="3"/></w:pPr><w:rPr><w:b/><w:i/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Quote"><w:name w:val="Quote"/><w:basedOn w:val="Normal"/><w:pPr><w:ind w:left="567"/><w:pBdr><w:left w:val="single" w:sz="18" w:space="8" w:color="6750A4"/></w:pBdr></w:pPr><w:rPr><w:i/><w:color w:val="555555"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Code"><w:name w:val="Code"/><w:basedOn w:val="Normal"/><w:pPr><w:shd w:val="clear" w:fill="F4F2F7"/><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:rPr><w:rFonts w:ascii="Consolas" w:hAnsi="Consolas"/><w:sz w:val="19"/></w:rPr></w:style><w:style w:type="table" w:styleId="TableGrid"><w:name w:val="Table Grid"/><w:tblPr><w:tblBorders><w:top w:val="single" w:sz="4" w:color="BFBAC8"/><w:left w:val="single" w:sz="4" w:color="BFBAC8"/><w:bottom w:val="single" w:sz="4" w:color="BFBAC8"/><w:right w:val="single" w:sz="4" w:color="BFBAC8"/><w:insideH w:val="single" w:sz="4" w:color="BFBAC8"/><w:insideV w:val="single" w:sz="4" w:color="BFBAC8"/></w:tblBorders><w:tblCellMar><w:left w:w="100" w:type="dxa"/><w:right w:w="100" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style></w:styles>"#;
 
@@ -454,7 +557,11 @@ fn crc32(bytes: &[u8]) -> u32 {
         for (i, e) in t.iter_mut().enumerate() {
             let mut c = i as u32;
             for _ in 0..8 {
-                c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+                c = if c & 1 != 0 {
+                    0xEDB8_8320 ^ (c >> 1)
+                } else {
+                    c >> 1
+                };
             }
             *e = c;
         }
@@ -502,7 +609,7 @@ impl ZipWriter {
         c.extend_from_slice(&len.to_le_bytes());
         c.extend_from_slice(&len.to_le_bytes());
         c.extend_from_slice(&(n.len() as u16).to_le_bytes());
-        c.extend_from_slice(&[0u8; 12]); // extra, comment, disk, internal attrs
+        c.extend_from_slice(&[0u8; 8]); // extra, comment, disk, internal attrs
         c.extend_from_slice(&0u32.to_le_bytes()); // external attrs
         c.extend_from_slice(&off.to_le_bytes());
         c.extend_from_slice(n);
@@ -538,8 +645,28 @@ mod tests {
         let bytes = docx(&app, "Plan.md", md).unwrap();
         assert_eq!(&bytes[..2], b"PK");
         let s = String::from_utf8_lossy(&bytes);
-        assert!(s.contains("Heading1") && s.contains("&amp;") && s.contains("&lt;x&gt;") && s.contains("link"));
+        assert!(
+            s.contains("Heading1")
+                && s.contains("&amp;")
+                && s.contains("&lt;x&gt;")
+                && s.contains("link")
+        );
         assert!(s.contains("☑ ") && s.contains("2. ") && s.contains("<w:tbl>"));
         assert!(!s.contains("<dc:title>") || s.contains("<dc:title>Plan</dc:title>"));
+        // Central directory: 6 entries, each entry header 46 bytes + name.
+        let eocd = bytes.len() - 22;
+        assert_eq!(&bytes[eocd..eocd + 4], &[0x50, 0x4b, 0x05, 0x06]);
+        let cd_size = u32::from_le_bytes(bytes[eocd + 12..eocd + 16].try_into().unwrap()) as usize;
+        let cd_off = u32::from_le_bytes(bytes[eocd + 16..eocd + 20].try_into().unwrap()) as usize;
+        assert_eq!(cd_off + cd_size, eocd);
+        let mut at = cd_off;
+        for _ in 0..6 {
+            assert_eq!(&bytes[at..at + 4], &[0x50, 0x4b, 0x01, 0x02]);
+            let n = u16::from_le_bytes(bytes[at + 28..at + 30].try_into().unwrap()) as usize;
+            let off = u32::from_le_bytes(bytes[at + 42..at + 46].try_into().unwrap()) as usize;
+            assert_eq!(&bytes[off..off + 4], &[0x50, 0x4b, 0x03, 0x04]);
+            at += 46 + n;
+        }
+        assert_eq!(at, eocd);
     }
 }

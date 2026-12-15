@@ -55,26 +55,26 @@ fn ok() -> Json<Value> {
 
 // ------------------------------------------------------------------ live events
 
-async fn events(State(st): St) -> Sse<impl futures_util::Stream<Item = Result<Event, std::convert::Infallible>>> {
+async fn events(
+    State(st): St,
+) -> Sse<impl futures_util::Stream<Item = Result<Event, std::convert::Infallible>>> {
     use tokio::sync::broadcast::error::RecvError;
     let rx = st.app.events.subscribe();
     let stream = futures_util::stream::unfold(rx, |mut rx| async move {
-        loop {
-            match rx.recv().await {
-                Ok(msg) => return Some((Ok(Event::default().data(msg)), rx)),
-                // Too slow a reader: tell it to reload everything.
-                Err(RecvError::Lagged(_)) => {
-                    return Some((Ok(Event::default().data(r#"{"type":"sync"}"#)), rx));
-                }
-                Err(RecvError::Closed) => return None,
+        match rx.recv().await {
+            Ok(msg) => Some((Ok(Event::default().data(msg)), rx)),
+            // Too slow a reader: tell it to reload everything.
+            Err(RecvError::Lagged(_)) => {
+                Some((Ok(Event::default().data(r#"{"type":"sync"}"#)), rx))
             }
+            Err(RecvError::Closed) => None,
         }
     });
-    let hello = futures_util::stream::once(async {
-        Ok(Event::default().data(r#"{"type":"hello"}"#))
-    });
+    let hello =
+        futures_util::stream::once(async { Ok(Event::default().data(r#"{"type":"hello"}"#)) });
     use futures_util::StreamExt;
-    Sse::new(hello.chain(stream)).keep_alive(KeepAlive::new().interval(std::time::Duration::from_secs(25)))
+    Sse::new(hello.chain(stream))
+        .keep_alive(KeepAlive::new().interval(std::time::Duration::from_secs(25)))
 }
 
 // ------------------------------------------------------------------ comments
@@ -88,7 +88,10 @@ struct CommentsQ {
 
 async fn comments(State(st): St, Query(q): Query<CommentsQ>) -> ApiResult<Json<Value>> {
     run(&st, move |app| {
-        let all = q.resolved.as_deref().is_some_and(|v| v == "1" || v == "true");
+        let all = q
+            .resolved
+            .as_deref()
+            .is_some_and(|v| v == "1" || v == "true");
         Ok(Json(json!({"comments": app.list_comments(&q.path, all)?})))
     })
     .await
@@ -110,7 +113,9 @@ struct CommentReq {
 
 async fn add_comment(State(st): St, Json(r): Json<CommentReq>) -> ApiResult<Json<Value>> {
     run(&st, move |app| {
-        let c = app.add_comment(&r.path, r.parent, &r.quote, &r.prefix, &r.suffix, &r.body, "web")?;
+        let c = app.add_comment(
+            &r.path, r.parent, &r.quote, &r.prefix, &r.suffix, &r.body, "web",
+        )?;
         Ok(Json(serde_json::to_value(c).unwrap()))
     })
     .await
@@ -121,7 +126,11 @@ struct BodyReq {
     body: String,
 }
 
-async fn edit_comment(State(st): St, Path(id): Path<i64>, Json(r): Json<BodyReq>) -> ApiResult<Json<Value>> {
+async fn edit_comment(
+    State(st): St,
+    Path(id): Path<i64>,
+    Json(r): Json<BodyReq>,
+) -> ApiResult<Json<Value>> {
     run(&st, move |app| {
         app.edit_comment(id, &r.body, "web")?;
         Ok(ok())
@@ -165,8 +174,15 @@ struct ReactReq {
     emoji: String,
 }
 
-async fn react(State(st): St, Path(id): Path<i64>, Json(r): Json<ReactReq>) -> ApiResult<Json<Value>> {
-    run(&st, move |app| Ok(Json(json!({"on": app.react(id, &r.emoji, "web")?})))).await
+async fn react(
+    State(st): St,
+    Path(id): Path<i64>,
+    Json(r): Json<ReactReq>,
+) -> ApiResult<Json<Value>> {
+    run(&st, move |app| {
+        Ok(Json(json!({"on": app.react(id, &r.emoji, "web")?})))
+    })
+    .await
 }
 
 // ------------------------------------------------------------------ suggestions
@@ -182,7 +198,9 @@ async fn suggestions(State(st): St, Query(q): Query<SuggestQ>) -> ApiResult<Json
     run(&st, move |app| {
         let pending = !q.all.as_deref().is_some_and(|v| v == "1" || v == "true");
         let path = q.path.filter(|p| !p.is_empty());
-        Ok(Json(json!({"suggestions": app.list_suggestions(path.as_deref(), pending)?})))
+        Ok(Json(
+            json!({"suggestions": app.list_suggestions(path.as_deref(), pending)?}),
+        ))
     })
     .await
 }
@@ -198,7 +216,9 @@ struct SuggestReq {
 
 async fn add_suggestion(State(st): St, Json(r): Json<SuggestReq>) -> ApiResult<Json<Value>> {
     run(&st, move |app| {
-        Ok(Json(serde_json::to_value(app.suggest(&r.path, &r.old, &r.new, &r.reason, "web")?).unwrap()))
+        Ok(Json(
+            serde_json::to_value(app.suggest(&r.path, &r.old, &r.new, &r.reason, "web")?).unwrap(),
+        ))
     })
     .await
 }
@@ -240,8 +260,16 @@ struct TableReq {
 
 async fn update_table(State(st): St, Json(r): Json<TableReq>) -> ApiResult<Json<Value>> {
     run(&st, move |app| {
-        let (w, t) = app.update_table(&r.path, r.table.as_deref(), &r.ops, r.expected_hash.as_deref(), "web")?;
-        Ok(Json(json!({"path": w.path, "hash": w.hash, "table": t.to_json()})))
+        let (w, t) = app.update_table(
+            &r.path,
+            r.table.as_deref(),
+            &r.ops,
+            r.expected_hash.as_deref(),
+            "web",
+        )?;
+        Ok(Json(
+            json!({"path": w.path, "hash": w.hash, "table": t.to_json()}),
+        ))
     })
     .await
 }
@@ -258,7 +286,14 @@ struct SectionReq {
 
 async fn edit_section(State(st): St, Json(r): Json<SectionReq>) -> ApiResult<Json<Value>> {
     run(&st, move |app| {
-        let w = app.edit_section(&r.path, &r.heading, &r.action, &r.text, r.expected_hash.as_deref(), "web")?;
+        let w = app.edit_section(
+            &r.path,
+            &r.heading,
+            &r.action,
+            &r.text,
+            r.expected_hash.as_deref(),
+            "web",
+        )?;
         Ok(Json(serde_json::to_value(w).unwrap()))
     })
     .await
@@ -289,17 +324,37 @@ struct ArtifactReq {
 }
 
 async fn write_artifact(State(st): St, Json(r): Json<ArtifactReq>) -> ApiResult<Json<Value>> {
-    run(&st, move |app| Ok(Json(json!({"path": app.write_artifact(&r.path, &r.html, "web")?})))).await
+    run(&st, move |app| {
+        Ok(Json(
+            json!({"path": app.write_artifact(&r.path, &r.html, "web")?}),
+        ))
+    })
+    .await
 }
 
 fn sandboxed(body: Vec<u8>) -> Response {
     let mut r = Response::new(axum::body::Body::from(body));
     let h = r.headers_mut();
-    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
-    h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(SANDBOX_CSP));
-    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
-    h.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
-    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(SANDBOX_CSP),
+    );
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-cache"),
+    );
+    h.insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
     r
 }
 
@@ -321,7 +376,10 @@ struct SharesQ {
 }
 
 async fn shares(State(st): St, Query(q): Query<SharesQ>) -> ApiResult<Json<Value>> {
-    run(&st, move |app| Ok(Json(json!({"shares": app.shares(q.path.as_deref())?})))).await
+    run(&st, move |app| {
+        Ok(Json(json!({"shares": app.shares(q.path.as_deref())?})))
+    })
+    .await
 }
 
 #[derive(Deserialize)]
@@ -331,7 +389,12 @@ struct ShareReq {
 }
 
 async fn create_share(State(st): St, Json(r): Json<ShareReq>) -> ApiResult<Json<Value>> {
-    run(&st, move |app| Ok(Json(serde_json::to_value(app.create_share(&r.path, r.days)?).unwrap()))).await
+    run(&st, move |app| {
+        Ok(Json(
+            serde_json::to_value(app.create_share(&r.path, r.days)?).unwrap(),
+        ))
+    })
+    .await
 }
 
 async fn delete_share(State(st): St, Path(token): Path<String>) -> ApiResult<Json<Value>> {
@@ -358,7 +421,10 @@ async fn share_page(State(st): St, Path(token): Path<String>) -> Response {
             let page = crate::export::share_page(&title, &html, &token);
             let mut r = Response::new(axum::body::Body::from(page));
             let h = r.headers_mut();
-            h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
+            h.insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/html; charset=utf-8"),
+            );
             h.insert(
                 header::CONTENT_SECURITY_POLICY,
                 HeaderValue::from_static(
@@ -366,9 +432,15 @@ async fn share_page(State(st): St, Path(token): Path<String>) -> Response {
                      script-src 'self'; font-src 'self' data:; frame-src 'self' https:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
                 ),
             );
-            h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+            h.insert(
+                header::REFERRER_POLICY,
+                HeaderValue::from_static("no-referrer"),
+            );
             h.insert("x-robots-tag", HeaderValue::from_static("noindex"));
-            h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
+            h.insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("private, no-cache"),
+            );
             r
         }
         Err(_) => not_found_page(),
@@ -381,7 +453,9 @@ async fn share_file(State(st): St, Path((token, path)): Path<(String, String)>) 
     let res = run(&st, move |app| {
         let (_, _, html) = app.shared_note(&token)?;
         let enc = crate::render::url_encode(&p);
-        if !html.contains(&format!("/api/file/{enc}")) && !html.contains(&format!("/api/artifact/{enc}")) {
+        if !html.contains(&format!("/api/file/{enc}"))
+            && !html.contains(&format!("/api/artifact/{enc}"))
+        {
             return Err(AppError::NotFound("not found".into()));
         }
         app.read_file(&p)
@@ -398,14 +472,31 @@ async fn share_file(State(st): St, Path((token, path)): Path<(String, String)>) 
                 || mime.type_() == mime_guess::mime::VIDEO
                 || mime.type_() == mime_guess::mime::AUDIO
                 || mime == mime_guess::mime::APPLICATION_PDF;
-            let ct = if safe { mime.essence_str().to_string() } else { "application/octet-stream".into() };
+            let ct = if safe {
+                mime.essence_str().to_string()
+            } else {
+                "application/octet-stream".into()
+            };
             let mut r = Response::new(axum::body::Body::from(bytes));
             let h = r.headers_mut();
-            h.insert(header::CONTENT_TYPE, HeaderValue::from_str(&ct).unwrap_or(HeaderValue::from_static("application/octet-stream")));
-            h.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
-            h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox; default-src 'none'"));
+            h.insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_str(&ct)
+                    .unwrap_or(HeaderValue::from_static("application/octet-stream")),
+            );
+            h.insert(
+                "x-content-type-options",
+                HeaderValue::from_static("nosniff"),
+            );
+            h.insert(
+                header::CONTENT_SECURITY_POLICY,
+                HeaderValue::from_static("sandbox; default-src 'none'"),
+            );
             if !safe {
-                h.insert(header::CONTENT_DISPOSITION, HeaderValue::from_static("attachment"));
+                h.insert(
+                    header::CONTENT_DISPOSITION,
+                    HeaderValue::from_static("attachment"),
+                );
             }
             r
         }
@@ -427,7 +518,11 @@ async fn export(State(st): St, Query(q): Query<ExportQ>) -> ApiResult<Response> 
         let n = app.read_note(&q.path)?;
         let stem = crate::note::stem(&n.path).to_string();
         Ok(match q.format.as_str() {
-            "md" => (format!("{stem}.md"), n.content.into_bytes(), "text/markdown; charset=utf-8"),
+            "md" => (
+                format!("{stem}.md"),
+                n.content.into_bytes(),
+                "text/markdown; charset=utf-8",
+            ),
             "html" => {
                 let html = app.render(&n.path, &n.content)?;
                 (
@@ -441,7 +536,11 @@ async fn export(State(st): St, Query(q): Query<ExportQ>) -> ApiResult<Response> 
                 crate::export::docx(app, &n.path, &n.content).map_err(AppError::Other)?,
                 "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             ),
-            other => return Err(AppError::BadRequest(format!("unknown format '{other}' (md, html, docx)"))),
+            other => {
+                return Err(AppError::BadRequest(format!(
+                    "unknown format '{other}' (md, html, docx)"
+                )));
+            }
         })
     })
     .await?;
@@ -450,7 +549,13 @@ async fn export(State(st): St, Query(q): Query<ExportQ>) -> ApiResult<Response> 
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
     let ascii: String = name
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || " .-_".contains(c) { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || " .-_".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     let disp = format!(
         "attachment; filename=\"{ascii}\"; filename*=UTF-8''{}",
@@ -460,7 +565,10 @@ async fn export(State(st): St, Query(q): Query<ExportQ>) -> ApiResult<Response> 
         h.insert(header::CONTENT_DISPOSITION, v);
     }
     if fmt == "html" {
-        h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox"));
+        h.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("sandbox"),
+        );
     }
     Ok(r)
 }

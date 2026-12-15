@@ -8,6 +8,7 @@ const DATA_MAX = 4000;
 const FILE_MAX = 200;
 const ASSETS = [
   "/", "/app.js", "/app.css", "/icons.js", "/graph.js", "/i18n.js", "/views.js", "/canvas.js", "/icon.svg", "/manifest.webmanifest",
+  "/editor.js", "/blocks.js", "/docs.js", "/vendor/cm.js",
   "/fonts/roboto-flex-latin.woff2", "/fonts/roboto-flex-latin-ext.woff2",
 ];
 // GET endpoints whose last response is kept for offline use. /api/session is deliberately not
@@ -137,6 +138,8 @@ self.addEventListener("fetch", (e) => {
     return;
   }
   if (req.method !== "GET" || url.pathname.startsWith("/mcp")) return;
+  // Live events stream; sandboxed HTML (its own CSP); public share pages: straight to the network.
+  if (url.pathname === "/api/events" || url.pathname.startsWith("/api/artifact/") || url.pathname === "/frame.html" || url.pathname.startsWith("/s/") || url.pathname.startsWith("/api/export")) return;
 
   if (url.pathname.startsWith("/api/")) {
     if (!CACHEABLE.some((p) => url.pathname === p || (p.endsWith("/") && url.pathname.startsWith(p)))) {

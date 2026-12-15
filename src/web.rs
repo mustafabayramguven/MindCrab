@@ -146,6 +146,23 @@ pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
                 r
             }),
         )
+        // Host page for live ```html blocks: an opaque origin with no access to the app.
+        .route(
+            "/frame.html",
+            get(|req: HeaderMap| async move {
+                let mut r = asset("frame.html", &req);
+                let h = r.headers_mut();
+                h.insert(
+                    header::CONTENT_SECURITY_POLICY,
+                    HeaderValue::from_static(
+                        "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox allow-forms allow-modals; \
+                         default-src * data: blob: 'unsafe-inline' 'unsafe-eval'; frame-ancestors 'self'",
+                    ),
+                );
+                h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+                r
+            }),
+        )
         // Share-target fallback when the service worker is not active yet: just open the app.
         .route(
             "/share",
@@ -159,7 +176,7 @@ pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
         .route(
             "/{*path}",
             get(|Path(p): Path<String>, h: HeaderMap| async move {
-                if p.contains("..") || p == "sw.js" || p == "index.html" {
+                if p.contains("..") || p == "sw.js" || p == "index.html" || p == "frame.html" {
                     return StatusCode::NOT_FOUND.into_response();
                 }
                 asset(&p, &h)

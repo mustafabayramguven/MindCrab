@@ -1230,11 +1230,17 @@ pub fn call_tool(app: &App, session: &Session, name: &str, a: &Value) -> Result<
                 let _ = write!(out, "{p} has no table (hash {hash}).");
             } else {
                 let pick: Vec<&crate::tables::Table> = match s(a, "table") {
-                    Some(w) => vec![crate::tables::pick(&all, Some(w)).map_err(AppError::BadRequest)?],
+                    Some(w) => {
+                        vec![crate::tables::pick(&all, Some(w)).map_err(AppError::BadRequest)?]
+                    }
                     None => all.iter().collect(),
                 };
                 let j: Vec<Value> = pick.iter().map(|t| t.to_json()).collect();
-                let _ = write!(out, "{p} (hash {hash})\n{}", serde_json::to_string_pretty(&j).unwrap_or_default());
+                let _ = write!(
+                    out,
+                    "{p} (hash {hash})\n{}",
+                    serde_json::to_string_pretty(&j).unwrap_or_default()
+                );
             }
         }
         "list_comments" => {
@@ -1248,7 +1254,11 @@ pub fn call_tool(app: &App, session: &Session, name: &str, a: &Value) -> Result<
                     out,
                     "## Thread {}{} — {} · {}",
                     c.id,
-                    if c.resolved.is_some() { " (resolved)" } else { "" },
+                    if c.resolved.is_some() {
+                        " (resolved)"
+                    } else {
+                        ""
+                    },
                     c.author,
                     fmt_time(c.ts)
                 );
@@ -1257,7 +1267,14 @@ pub fn call_tool(app: &App, session: &Session, name: &str, a: &Value) -> Result<
                 }
                 let _ = writeln!(out, "{}", c.body);
                 for r in all.iter().filter(|r| r.parent == Some(c.id)) {
-                    let _ = writeln!(out, "  ↳ #{} {} · {}: {}", r.id, r.author, fmt_time(r.ts), r.body);
+                    let _ = writeln!(
+                        out,
+                        "  ↳ #{} {} · {}: {}",
+                        r.id,
+                        r.author,
+                        fmt_time(r.ts),
+                        r.body
+                    );
                 }
                 out.push('\n');
             }
@@ -1265,24 +1282,47 @@ pub fn call_tool(app: &App, session: &Session, name: &str, a: &Value) -> Result<
         "formatting_guide" => out.push_str(crate::docs::FORMATTING_GUIDE),
         "edit_section" => {
             let p = writable(app, &v, req(a, "path")?)?;
-            let w = app.edit_section(&p, req(a, "heading")?, req(a, "action")?, s(a, "text").unwrap_or(""), s(a, "expected_hash"), &src)?;
+            let w = app.edit_section(
+                &p,
+                req(a, "heading")?,
+                req(a, "action")?,
+                s(a, "text").unwrap_or(""),
+                s(a, "expected_hash"),
+                &src,
+            )?;
             let _ = write!(out, "Updated {} (hash {}).", w.path, w.hash);
         }
         "create_table" => {
             let p = writable(app, &v, req(a, "path")?)?;
-            let w = app.create_table(&p, s(a, "id"), &a["columns"], &a["rows"], s(a, "heading"), &src)?;
+            let w = app.create_table(
+                &p,
+                s(a, "id"),
+                &a["columns"],
+                &a["rows"],
+                s(a, "heading"),
+                &src,
+            )?;
             let _ = write!(out, "Added the table to {} (hash {}).", w.path, w.hash);
         }
         "update_table" => {
             let p = writable(app, &v, req(a, "path")?)?;
             let ops = a["ops"].as_array().cloned().unwrap_or_default();
             let (w, t) = app.update_table(&p, s(a, "table"), &ops, s(a, "expected_hash"), &src)?;
-            let _ = write!(out, "Updated the table in {} (hash {}).\n{}", w.path, w.hash, serde_json::to_string(&t.to_json()).unwrap_or_default());
+            let _ = write!(
+                out,
+                "Updated the table in {} (hash {}).\n{}",
+                w.path,
+                w.hash,
+                serde_json::to_string(&t.to_json()).unwrap_or_default()
+            );
         }
         "add_comment" => {
             let c = match a["reply_to"].as_i64() {
                 Some(id) => {
-                    let root = app.idx().comment(id)?.ok_or_else(|| AppError::NotFound(format!("comment {id} not found")))?;
+                    let root = app
+                        .idx()
+                        .comment(id)?
+                        .ok_or_else(|| AppError::NotFound(format!("comment {id} not found")))?;
                     if !v.can_read(&root.path) {
                         return Err(AppError::NotFound(format!("comment {id} not found")));
                     }
@@ -1291,23 +1331,52 @@ pub fn call_tool(app: &App, session: &Session, name: &str, a: &Value) -> Result<
                 }
                 None => {
                     let p = writable(app, &v, req(a, "path")?)?;
-                    app.add_comment(&p, None, s(a, "quote").unwrap_or(""), "", "", req(a, "body")?, &src)?
+                    app.add_comment(
+                        &p,
+                        None,
+                        s(a, "quote").unwrap_or(""),
+                        "",
+                        "",
+                        req(a, "body")?,
+                        &src,
+                    )?
                 }
             };
             let _ = write!(out, "Comment {} added to {}.", c.id, c.path);
         }
         "resolve_comment" => {
-            let id = a["id"].as_i64().ok_or_else(|| AppError::BadRequest("missing argument: id".into()))?;
-            let c = app.idx().comment(id)?.filter(|c| v.can_read(&c.path)).ok_or_else(|| AppError::NotFound(format!("comment {id} not found")))?;
+            let id = a["id"]
+                .as_i64()
+                .ok_or_else(|| AppError::BadRequest("missing argument: id".into()))?;
+            let c = app
+                .idx()
+                .comment(id)?
+                .filter(|c| v.can_read(&c.path))
+                .ok_or_else(|| AppError::NotFound(format!("comment {id} not found")))?;
             check_writable(app, &v, &c.path, &c.path)?;
             let on = a["resolved"].as_bool().unwrap_or(true);
             app.resolve_comment(id, on, &src)?;
-            let _ = write!(out, "Thread {} {}.", c.parent.unwrap_or(c.id), if on { "resolved" } else { "reopened" });
+            let _ = write!(
+                out,
+                "Thread {} {}.",
+                c.parent.unwrap_or(c.id),
+                if on { "resolved" } else { "reopened" }
+            );
         }
         "suggest_edit" => {
             let p = writable(app, &v, req(a, "path")?)?;
-            let sg = app.suggest(&p, req(a, "old_text")?, a["new_text"].as_str().unwrap_or(""), s(a, "reason").unwrap_or(""), &src)?;
-            let _ = write!(out, "Suggestion {} is waiting for the user's decision in {}.", sg.id, sg.path);
+            let sg = app.suggest(
+                &p,
+                req(a, "old_text")?,
+                a["new_text"].as_str().unwrap_or(""),
+                s(a, "reason").unwrap_or(""),
+                &src,
+            )?;
+            let _ = write!(
+                out,
+                "Suggestion {} is waiting for the user's decision in {}.",
+                sg.id, sg.path
+            );
         }
         "write_artifact" => {
             let asked = req(a, "path")?;
@@ -1321,7 +1390,10 @@ pub fn call_tool(app: &App, session: &Session, name: &str, a: &Value) -> Result<
             let _ = write!(out, "Saved {p}.");
             if let Some(note) = s(a, "embed_in") {
                 let np = writable(app, &v, note)?;
-                let size = a["height"].as_i64().map(|h| format!("|{}", h.clamp(80, 4000))).unwrap_or_default();
+                let size = a["height"]
+                    .as_i64()
+                    .map(|h| format!("|{}", h.clamp(80, 4000)))
+                    .unwrap_or_default();
                 let w = app.append(&np, &format!("![[{p}{size}]]"), None, &src)?;
                 let _ = write!(out, " Embedded in {} (hash {}).", w.path, w.hash);
             } else {
@@ -1379,37 +1451,92 @@ mod tests {
     #[test]
     fn docs_tools() {
         let (_d, app, mut s) = setup(false);
-        let (t, e) = call(&app, &mut s, "create_table", json!({"path":"Shorts","id":"videos","columns":[{"name":"Video"},{"name":"Durum","type":"select","options":["Fikir","Yayında"]},{"name":"Bitti","type":"checkbox"}],"rows":[{"Video":"SCP-173","Durum":"Fikir"}],"heading":"Videolar"}));
+        let (t, e) = call(
+            &app,
+            &mut s,
+            "create_table",
+            json!({"path":"Shorts","id":"videos","columns":[{"name":"Video"},{"name":"Durum","type":"select","options":["Fikir","Yayında"]},{"name":"Bitti","type":"checkbox"}],"rows":[{"Video":"SCP-173","Durum":"Fikir"}],"heading":"Videolar"}),
+        );
         assert!(!e, "{t}");
-        let (t, e) = call(&app, &mut s, "update_table", json!({"path":"Shorts","table":"videos","ops":[{"op":"set","row":"SCP-173","values":{"Durum":"Yayında","Bitti":true}},{"op":"add_row","values":{"Video":"SCP-096"}}]}));
+        let (t, e) = call(
+            &app,
+            &mut s,
+            "update_table",
+            json!({"path":"Shorts","table":"videos","ops":[{"op":"set","row":"SCP-173","values":{"Durum":"Yayında","Bitti":true}},{"op":"add_row","values":{"Video":"SCP-096"}}]}),
+        );
         assert!(!e, "{t}");
         let (t, _) = call(&app, &mut s, "read_table", json!({"path":"Shorts"}));
-        assert!(t.contains("\"Bitti\": true") && t.contains("SCP-096"), "{t}");
-        let (t, e) = call(&app, &mut s, "edit_section", json!({"path":"Shorts","heading":"Videolar","action":"prepend","text":"Liste:"}));
+        assert!(
+            t.contains("\"Bitti\": true") && t.contains("SCP-096"),
+            "{t}"
+        );
+        let (t, e) = call(
+            &app,
+            &mut s,
+            "edit_section",
+            json!({"path":"Shorts","heading":"Videolar","action":"prepend","text":"Liste:"}),
+        );
         assert!(!e, "{t}");
-        let (t, e) = call(&app, &mut s, "add_comment", json!({"path":"Shorts","quote":"Liste:","body":"Bu başlık iyi mi?"}));
+        let (t, e) = call(
+            &app,
+            &mut s,
+            "add_comment",
+            json!({"path":"Shorts","quote":"Liste:","body":"Bu başlık iyi mi?"}),
+        );
         assert!(!e, "{t}");
         let (t, _) = call(&app, &mut s, "list_comments", json!({"path":"Shorts"}));
-        assert!(t.contains("> Liste:") && t.contains("Bu başlık iyi mi?"), "{t}");
-        let (t, e) = call(&app, &mut s, "suggest_edit", json!({"path":"Shorts","old_text":"Liste:","new_text":"Videolar listesi:","reason":"daha açık"}));
+        assert!(
+            t.contains("> Liste:") && t.contains("Bu başlık iyi mi?"),
+            "{t}"
+        );
+        let (t, e) = call(
+            &app,
+            &mut s,
+            "suggest_edit",
+            json!({"path":"Shorts","old_text":"Liste:","new_text":"Videolar listesi:","reason":"daha açık"}),
+        );
         assert!(!e, "{t}");
         assert_eq!(app.list_suggestions(None, true).unwrap().len(), 1);
-        let (t, e) = call(&app, &mut s, "write_artifact", json!({"path":"Designs/Kart","html":"<h1>Kart</h1>","embed_in":"Shorts","height":500}));
+        let (t, e) = call(
+            &app,
+            &mut s,
+            "write_artifact",
+            json!({"path":"Designs/Kart","html":"<h1>Kart</h1>","embed_in":"Shorts","height":500}),
+        );
         assert!(!e, "{t}");
-        assert!(app.vault.read("Shorts.md").unwrap().contains("![[Designs/Kart.html|500]]"));
+        assert!(
+            app.vault
+                .read("Shorts.md")
+                .unwrap()
+                .contains("![[Designs/Kart.html|500]]")
+        );
         let (t, _) = call(&app, &mut s, "formatting_guide", json!({}));
         assert!(t.contains("```chart"));
         // Hidden notes stay hidden from the new tools too.
-        app.write_note("Gizli.md", "---\nai: false\n---\n| a |\n|---|\n| 1 |\n", None, "web").unwrap();
+        app.write_note(
+            "Gizli.md",
+            "---\nai: false\n---\n| a |\n|---|\n| 1 |\n",
+            None,
+            "web",
+        )
+        .unwrap();
         let (t, e) = call(&app, &mut s, "read_table", json!({"path":"Gizli"}));
         assert!(e && t.contains("no note matches"), "{t}");
-        let (_, e) = call(&app, &mut s, "add_comment", json!({"path":"Gizli","body":"x"}));
+        let (_, e) = call(
+            &app,
+            &mut s,
+            "add_comment",
+            json!({"path":"Gizli","body":"x"}),
+        );
         assert!(e);
         // Read-only connections get the read tools only.
         let (_d2, app2, mut ro) = setup(true);
         let r = handle(&app2, &mut ro, json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"create_table","arguments":{"path":"X","columns":["a"]}}})).unwrap();
         assert_eq!(r["error"]["code"], -32602);
-        let names: Vec<&str> = tool_defs(true).iter().filter_map(|t| t["name"].as_str()).collect();
+        let names: Vec<&str> = tool_defs(true)
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
         assert!(names.contains(&"read_table") && !names.contains(&"update_table"));
     }
 

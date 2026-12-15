@@ -298,7 +298,11 @@ fn render_inner(src: &str, content: &str, ctx: &mut Ctx) -> String {
     let smart = crate::tables::find(content);
     let smart_at = |line: usize| {
         smart.iter().find(|t| {
-            let header = if t.schema.as_object().is_some_and(|m| !m.is_empty()) { t.start + 1 } else { t.start };
+            let header = if t.schema.as_object().is_some_and(|m| !m.is_empty()) {
+                t.start + 1
+            } else {
+                t.start
+            };
             header == line
         })
     };
@@ -313,18 +317,34 @@ fn render_inner(src: &str, content: &str, ctx: &mut Ctx) -> String {
                     let kind = *kind;
                     let spec = special.take().map(|(_, b)| b).unwrap_or_default();
                     let html = match kind {
-                        "base" => format!("<div class=\"base-view\" data-spec=\"{}\"></div>\n", escape(&spec)),
+                        "base" => format!(
+                            "<div class=\"base-view\" data-spec=\"{}\"></div>\n",
+                            escape(&spec)
+                        ),
                         "chart" => {
                             let table = chart_table(&spec, src, content, ctx)
                                 .map(|j| format!(" data-table=\"{}\"", escape(&j.to_string())))
                                 .unwrap_or_default();
-                            format!("<div class=\"chart-view\" data-spec=\"{}\"{table}></div>\n", escape(&spec))
+                            format!(
+                                "<div class=\"chart-view\" data-spec=\"{}\"{table}></div>\n",
+                                escape(&spec)
+                            )
                         }
-                        "html" => format!("<div class=\"html-view\" data-html=\"{}\"></div>\n", escape(&spec)),
+                        "html" => format!(
+                            "<div class=\"html-view\" data-html=\"{}\"></div>\n",
+                            escape(&spec)
+                        ),
                         _ => {
-                            let url = spec.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+                            let url = spec
+                                .lines()
+                                .map(str::trim)
+                                .find(|l| !l.is_empty())
+                                .unwrap_or("");
                             if url.starts_with("https://") {
-                                format!("<div class=\"url-embed\" data-url=\"{}\"></div>\n", escape(url))
+                                format!(
+                                    "<div class=\"url-embed\" data-url=\"{}\"></div>\n",
+                                    escape(url)
+                                )
                             } else {
                                 format!("<pre><code>{}</code></pre>\n", escape(&spec))
                             }
@@ -366,7 +386,11 @@ fn render_inner(src: &str, content: &str, ctx: &mut Ctx) -> String {
             Event::Start(t @ Tag::Table(_)) => {
                 let line = line_base + body[..range.start].matches('\n').count();
                 if let Some(st) = smart_at(line) {
-                    let at = if top { format!(" data-line=\"{}\"", st.start) } else { String::new() };
+                    let at = if top {
+                        format!(" data-line=\"{}\"", st.start)
+                    } else {
+                        String::new()
+                    };
                     events.push(Event::Html(CowStr::from(format!(
                         "<div class=\"smart-table\"{at} data-spec=\"{}\"></div>\n",
                         escape(&st.to_json().to_string())
@@ -623,9 +647,16 @@ static EMBED_HEIGHT: LazyLock<regex::Regex> =
 
 fn is_video_url(u: &str) -> bool {
     let u = u.trim();
-    ["https://www.youtube.com/watch", "https://youtube.com/watch", "https://youtu.be/", "https://www.youtube.com/shorts/", "https://vimeo.com/", "https://m.youtube.com/watch"]
-        .iter()
-        .any(|p| u.starts_with(p))
+    [
+        "https://www.youtube.com/watch",
+        "https://youtube.com/watch",
+        "https://youtu.be/",
+        "https://www.youtube.com/shorts/",
+        "https://vimeo.com/",
+        "https://m.youtube.com/watch",
+    ]
+    .iter()
+    .any(|p| u.starts_with(p))
 }
 
 /// The smart table a ```chart block draws from (`table: id`, `table: 1`,
@@ -855,8 +886,14 @@ mod tests {
         let md = "---\na: 1\n---\n# T\n\n<!-- mindcrab-table {\"id\":\"v\",\"columns\":{\"N\":{\"type\":\"number\"}}} -->\n| K | N |\n|---|---|\n| a | 2 |\n\n```chart\ntype: bar\ntable: v\nx: K\ny: N\n```\n\n```html\n<b onclick=x>hi</b>\n```\n\n![](https://youtu.be/abc)\n\n```embed\nhttps://example.com/x\n```\n\n> | q |\n> |---|\n> | 1 |\n";
         let h = render("a.md", md, &r);
         assert!(h.contains("class=\"smart-table\" data-line=\"5\""), "{h}");
-        assert!(h.contains("class=\"chart-view\"") && h.contains("data-table="), "{h}");
-        assert!(h.contains("class=\"html-view\" data-html=\"&lt;b onclick"), "{h}");
+        assert!(
+            h.contains("class=\"chart-view\"") && h.contains("data-table="),
+            "{h}"
+        );
+        assert!(
+            h.contains("class=\"html-view\" data-html=\"&lt;b onclick"),
+            "{h}"
+        );
         assert!(h.contains("data-url=\"https://youtu.be/abc\""), "{h}");
         assert!(h.contains("data-url=\"https://example.com/x\""), "{h}");
         assert_eq!(h.matches("smart-table").count(), 1, "{h}");

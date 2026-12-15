@@ -510,10 +510,13 @@ impl App {
         }
         drop(idx);
         self.wake();
+        let hash = index::hash(content);
         if changed {
-            self.emit("note", path, source);
+            self.emit_json(
+                serde_json::json!({"type": "note", "path": path, "source": source, "hash": hash}),
+            );
         }
-        Ok(index::hash(content))
+        Ok(hash)
     }
 
     pub fn write_note(
@@ -705,7 +708,9 @@ impl App {
             idx.log_activity(source, "move", to, None, Some(from))?;
         }
         self.wake();
-        self.emit_json(serde_json::json!({"type": "move", "from": from, "path": to, "source": source}));
+        self.emit_json(
+            serde_json::json!({"type": "move", "from": from, "path": to, "source": source}),
+        );
 
         let new_stem = note::stem(to).to_string();
         let stem_unique = self.idx().resolve_link("", &new_stem)?.as_deref() == Some(to);

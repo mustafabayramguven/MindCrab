@@ -125,7 +125,11 @@ impl App {
             let hs: Vec<String> = outline(&content).into_iter().map(|(_, _, t)| t).collect();
             bad(format!(
                 "no heading '{title}' in {path} (headings: {})",
-                if hs.is_empty() { "none".into() } else { hs.join(" · ") }
+                if hs.is_empty() {
+                    "none".into()
+                } else {
+                    hs.join(" · ")
+                }
             ))
         })?;
         let lines: Vec<&str> = content.split('\n').collect();
@@ -149,7 +153,14 @@ impl App {
         };
         let body = trim(&lines[head + 1..own_end]);
         let (cut_end, new_body): (usize, Vec<String>) = match action {
-            "replace" => (own_end, if text.is_empty() { vec![] } else { vec![text.to_string()] }),
+            "replace" => (
+                own_end,
+                if text.is_empty() {
+                    vec![]
+                } else {
+                    vec![text.to_string()]
+                },
+            ),
             "append" => {
                 let mut v = body.clone();
                 if !v.is_empty() && !is_list_continuation(&v, text) {
@@ -242,14 +253,12 @@ impl App {
             return Err(bad("no operations"));
         }
         for (i, op) in ops.iter().enumerate() {
-            t.apply(op).map_err(|e| bad(format!("operation {}: {e}", i + 1)))?;
+            t.apply(op)
+                .map_err(|e| bad(format!("operation {}: {e}", i + 1)))?;
         }
         let updated = tables::splice(&content, t.start, t.end, &t.to_markdown());
         let hash = self.persist(&path, &updated, source)?;
-        let fresh = tables::find(&updated)
-            .into_iter()
-            .nth(t.index)
-            .unwrap_or(t);
+        let fresh = tables::find(&updated).into_iter().nth(t.index).unwrap_or(t);
         Ok((
             WriteResult {
                 path,
@@ -275,7 +284,9 @@ impl App {
             && let Ok((_, _, existing)) = self.tables(path)
             && existing.iter().any(|x| x.id.as_deref() == Some(id))
         {
-            return Err(AppError::Conflict(format!("a table '{id}' already exists in this note")));
+            return Err(AppError::Conflict(format!(
+                "a table '{id}' already exists in this note"
+            )));
         }
         self.append(path, &t.to_markdown(), heading, source)
     }
@@ -398,7 +409,11 @@ impl App {
             return Err(bad("old_text and new_text are the same"));
         }
         match content.matches(old).count() {
-            0 => return Err(bad("old_text was not found in the note (it must match exactly)")),
+            0 => {
+                return Err(bad(
+                    "old_text was not found in the note (it must match exactly)",
+                ));
+            }
             1 => {}
             n => {
                 return Err(bad(format!(
@@ -431,17 +446,31 @@ impl App {
         Ok(all)
     }
 
-    pub fn decide_suggestion(&self, id: i64, accept: bool, source: &str) -> AResult<Option<WriteResult>> {
+    pub fn decide_suggestion(
+        &self,
+        id: i64,
+        accept: bool,
+        source: &str,
+    ) -> AResult<Option<WriteResult>> {
         let s = self
             .idx()
             .suggestion(id)?
             .ok_or_else(|| AppError::NotFound(format!("suggestion {id} not found")))?;
         if s.status != "pending" {
-            return Err(AppError::Conflict(format!("suggestion {id} is already {}", s.status)));
+            return Err(AppError::Conflict(format!(
+                "suggestion {id} is already {}",
+                s.status
+            )));
         }
         let res = if accept {
             let r = self
-                .edit_note(&s.path, &s.old, &s.new, None, &format!("{} (suggested by {})", source, s.author))
+                .edit_note(
+                    &s.path,
+                    &s.old,
+                    &s.new,
+                    None,
+                    &format!("{} (suggested by {})", source, s.author),
+                )
                 .map_err(|e| match e {
                     AppError::BadRequest(m) => AppError::Conflict(format!(
                         "the note changed and the suggestion no longer applies: {m}"
@@ -543,7 +572,11 @@ impl App {
     pub fn doc_meta(&self, path: &str) -> AResult<Value> {
         let path = self.find_note(path)?;
         let idx = self.idx();
-        let comments = idx.comments(&path, false)?.iter().filter(|c| c.parent.is_none()).count();
+        let comments = idx
+            .comments(&path, false)?
+            .iter()
+            .filter(|c| c.parent.is_none())
+            .count();
         let suggestions = idx.suggestions(Some(&path), true)?.len();
         let shares = idx.shares(Some(&path))?.len();
         Ok(json!({"comments": comments, "suggestions": suggestions, "shares": shares}))
@@ -553,97 +586,13 @@ impl App {
 fn is_list_continuation(before: &[String], next: &str) -> bool {
     let is_item = |s: &str| {
         let t = s.trim_start();
-        t.starts_with("- ") || t.starts_with("* ") || t.starts_with("+ ")
-            || t.split_once(". ").is_some_and(|(n, _)| n.chars().all(|c| c.is_ascii_digit()) && !n.is_empty())
+        t.starts_with("- ")
+            || t.starts_with("* ")
+            || t.starts_with("+ ")
+            || t.split_once(". ")
+                .is_some_and(|(n, _)| n.chars().all(|c| c.is_ascii_digit()) && !n.is_empty())
     };
     before.last().is_some_and(|l| is_item(l)) && is_item(next)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::app::Settings;
-
-    fn app() -> (tempfile::TempDir, App) {
-        let d = tempfile::tempdir().unwrap();
-        let a = App::open(d.path(), None, Settings::default()).unwrap();
-        (d, a)
-    }
-
-    const DOC: &str = "---\ntags: [x]\n---\n# Title\n\nintro\n\n## Plan\n\n- one\n- two\n\n### Sub\n\nsub text\n\n## Notes\n\n```\n## not a heading\n```\nend\n";
-
-    #[test]
-    fn sections() {
-        let (_d, a) = app();
-        a.write_note("D.md", DOC, None, "t").unwrap();
-        a.edit_section("D", "plan", "append", "- three", None, "t").unwrap();
-        let c = a.vault.read("D.md").unwrap();
-        assert!(c.contains("- two\n- three\n\n### Sub"), "{c}");
-        a.edit_section("D", "Sub", "replace", "new sub", None, "t").unwrap();
-        let c = a.vault.read("D.md").unwrap();
-        assert!(c.contains("### Sub\n\nnew sub\n\n## Notes"), "{c}");
-        a.edit_section("D", "Notes", "append", "last", None, "t").unwrap();
-        let c = a.vault.read("D.md").unwrap();
-        assert!(c.ends_with("```\nend\n\nlast\n"), "{c:?}");
-        a.edit_section("D", "Plan", "delete", "", None, "t").unwrap();
-        let c = a.vault.read("D.md").unwrap();
-        assert!(!c.contains("Plan") && !c.contains("Sub") && c.contains("intro\n\n## Notes"), "{c}");
-        assert!(a.edit_section("D", "not a heading", "append", "x", None, "t").is_err());
-        a.edit_section("D", "Notes", "insert_after", "## After\n\nhi", None, "t").unwrap();
-        let c = a.vault.read("D.md").unwrap();
-        assert!(c.ends_with("last\n\n## After\n\nhi\n"), "{c:?}");
-        assert!(a.edit_section("D", "Title", "prepend", "first", Some("bad"), "t").is_err());
-    }
-
-    #[test]
-    fn suggestions_and_comments() {
-        let (_d, a) = app();
-        a.write_note("S.md", "# S\n\nthe quick fox\n", None, "t").unwrap();
-        let s = a.suggest("S", "quick", "slow", "tone", "mcp:x").unwrap();
-        assert!(a.suggest("S", "missing", "x", "", "mcp:x").is_err());
-        a.decide_suggestion(s.id, true, "web").unwrap();
-        assert!(a.vault.read("S.md").unwrap().contains("slow fox"));
-        assert!(a.decide_suggestion(s.id, true, "web").is_err());
-        let s2 = a.suggest("S", "fox", "dog", "", "mcp:x").unwrap();
-        a.write_note("S.md", "# S\n\nchanged\n", None, "t").unwrap();
-        assert_eq!(a.list_suggestions(Some("S"), true).unwrap()[0].status, "stale");
-        assert!(a.decide_suggestion(s2.id, true, "web").is_err());
-        let c = a.add_comment("S", None, "changed", "", "", "why?", "web").unwrap();
-        assert!(a.add_comment("S", None, "nope", "", "", "x", "web").is_err());
-        let r = a.add_comment("", Some(c.id), "", "", "", "because", "mcp:x").unwrap();
-        assert_eq!(r.parent, Some(c.id));
-        a.resolve_comment(r.id, true, "web").unwrap();
-        assert!(a.list_comments("S", false).unwrap().is_empty());
-        a.rename_note("S.md", "T.md", "web").unwrap();
-        assert_eq!(a.list_comments("T", true).unwrap().len(), 2);
-    }
-
-    #[test]
-    fn tables_and_artifacts() {
-        let (_d, a) = app();
-        a.create_table(
-            "V.md",
-            Some("videos"),
-            &json!([{"name":"Video"},{"name":"Durum","type":"select","options":["Fikir","Yayında"]}]),
-            &json!([{"Video":"SCP-173","Durum":"Fikir"}]),
-            None,
-            "t",
-        )
-        .unwrap();
-        let (_, _, t) = a.tables("V").unwrap();
-        assert_eq!(t[0].rows.len(), 1);
-        let (_, t) = a
-            .update_table("V", Some("videos"), &[json!({"op":"set","row":"SCP-173","values":{"Durum":"Yayında"}})], None, "t")
-            .unwrap();
-        assert_eq!(t.rows[0][1], "Yayında");
-        assert!(a.create_table("V.md", Some("videos"), &json!(["A"]), &json!([]), None, "t").is_err());
-        let p = a.write_artifact("Designs/card", "<h1>hi</h1>", "t").unwrap();
-        assert_eq!(p, "Designs/card.html");
-        assert!(a.write_artifact("../x", "<p>", "t").is_err());
-        let sh = a.create_share("V", None).unwrap();
-        assert_eq!(a.shared_note(&sh.token).unwrap().0, "V.md");
-        assert!(a.shared_note("00").is_err());
-    }
 }
 
 /// Returned by the `formatting_guide` MCP tool.
@@ -702,3 +651,126 @@ Footnotes: text[^1] … [^1]: The note.
 ## Diagrams and math
 ```mermaid … ```, $inline$ and $$block$$ KaTeX.
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::Settings;
+
+    fn app() -> (tempfile::TempDir, App) {
+        let d = tempfile::tempdir().unwrap();
+        let a = App::open(d.path(), None, Settings::default()).unwrap();
+        (d, a)
+    }
+
+    const DOC: &str = "---\ntags: [x]\n---\n# Title\n\nintro\n\n## Plan\n\n- one\n- two\n\n### Sub\n\nsub text\n\n## Notes\n\n```\n## not a heading\n```\nend\n";
+
+    #[test]
+    fn sections() {
+        let (_d, a) = app();
+        a.write_note("D.md", DOC, None, "t").unwrap();
+        a.edit_section("D", "plan", "append", "- three", None, "t")
+            .unwrap();
+        let c = a.vault.read("D.md").unwrap();
+        assert!(c.contains("- two\n- three\n\n### Sub"), "{c}");
+        a.edit_section("D", "Sub", "replace", "new sub", None, "t")
+            .unwrap();
+        let c = a.vault.read("D.md").unwrap();
+        assert!(c.contains("### Sub\n\nnew sub\n\n## Notes"), "{c}");
+        a.edit_section("D", "Notes", "append", "last", None, "t")
+            .unwrap();
+        let c = a.vault.read("D.md").unwrap();
+        assert!(c.ends_with("```\nend\n\nlast\n"), "{c:?}");
+        a.edit_section("D", "Plan", "delete", "", None, "t")
+            .unwrap();
+        let c = a.vault.read("D.md").unwrap();
+        assert!(
+            !c.contains("Plan") && !c.contains("Sub") && c.contains("intro\n\n## Notes"),
+            "{c}"
+        );
+        assert!(
+            a.edit_section("D", "not a heading", "append", "x", None, "t")
+                .is_err()
+        );
+        a.edit_section("D", "Notes", "insert_after", "## After\n\nhi", None, "t")
+            .unwrap();
+        let c = a.vault.read("D.md").unwrap();
+        assert!(c.ends_with("last\n\n## After\n\nhi\n"), "{c:?}");
+        assert!(
+            a.edit_section("D", "Title", "prepend", "first", Some("bad"), "t")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn suggestions_and_comments() {
+        let (_d, a) = app();
+        a.write_note("S.md", "# S\n\nthe quick fox\n", None, "t")
+            .unwrap();
+        let s = a.suggest("S", "quick", "slow", "tone", "mcp:x").unwrap();
+        assert!(a.suggest("S", "missing", "x", "", "mcp:x").is_err());
+        a.decide_suggestion(s.id, true, "web").unwrap();
+        assert!(a.vault.read("S.md").unwrap().contains("slow fox"));
+        assert!(a.decide_suggestion(s.id, true, "web").is_err());
+        let s2 = a.suggest("S", "fox", "dog", "", "mcp:x").unwrap();
+        a.write_note("S.md", "# S\n\nchanged\n", None, "t").unwrap();
+        assert_eq!(
+            a.list_suggestions(Some("S"), true).unwrap()[0].status,
+            "stale"
+        );
+        assert!(a.decide_suggestion(s2.id, true, "web").is_err());
+        let c = a
+            .add_comment("S", None, "changed", "", "", "why?", "web")
+            .unwrap();
+        assert!(
+            a.add_comment("S", None, "nope", "", "", "x", "web")
+                .is_err()
+        );
+        let r = a
+            .add_comment("", Some(c.id), "", "", "", "because", "mcp:x")
+            .unwrap();
+        assert_eq!(r.parent, Some(c.id));
+        a.resolve_comment(r.id, true, "web").unwrap();
+        assert!(a.list_comments("S", false).unwrap().is_empty());
+        a.rename_note("S.md", "T.md", "web").unwrap();
+        assert_eq!(a.list_comments("T", true).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn tables_and_artifacts() {
+        let (_d, a) = app();
+        a.create_table(
+            "V.md",
+            Some("videos"),
+            &json!([{"name":"Video"},{"name":"Durum","type":"select","options":["Fikir","Yayında"]}]),
+            &json!([{"Video":"SCP-173","Durum":"Fikir"}]),
+            None,
+            "t",
+        )
+        .unwrap();
+        let (_, _, t) = a.tables("V").unwrap();
+        assert_eq!(t[0].rows.len(), 1);
+        let (_, t) = a
+            .update_table(
+                "V",
+                Some("videos"),
+                &[json!({"op":"set","row":"SCP-173","values":{"Durum":"Yayında"}})],
+                None,
+                "t",
+            )
+            .unwrap();
+        assert_eq!(t.rows[0][1], "Yayında");
+        assert!(
+            a.create_table("V.md", Some("videos"), &json!(["A"]), &json!([]), None, "t")
+                .is_err()
+        );
+        let p = a
+            .write_artifact("Designs/card", "<h1>hi</h1>", "t")
+            .unwrap();
+        assert_eq!(p, "Designs/card.html");
+        assert!(a.write_artifact("../x", "<p>", "t").is_err());
+        let sh = a.create_share("V", None).unwrap();
+        assert_eq!(a.shared_note(&sh.token).unwrap().0, "V.md");
+        assert!(a.shared_note("00").is_err());
+    }
+}

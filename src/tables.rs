@@ -57,9 +57,7 @@ fn is_delim(line: &str) -> bool {
     !cells.is_empty()
         && cells.iter().all(|c| {
             let c = c.trim();
-            !c.is_empty()
-                && c.trim_matches(':').chars().all(|ch| ch == '-')
-                && c.contains('-')
+            !c.is_empty() && c.trim_matches(':').chars().all(|ch| ch == '-') && c.contains('-')
         })
 }
 
@@ -212,12 +210,7 @@ impl Table {
                 self.header.iter().position(|h| h.to_lowercase() == f)
             })
             .or_else(|| col.parse::<usize>().ok().filter(|n| *n < self.header.len()))
-            .ok_or_else(|| {
-                format!(
-                    "no column '{col}' (columns: {})",
-                    self.header.join(", ")
-                )
-            })
+            .ok_or_else(|| format!("no column '{col}' (columns: {})", self.header.join(", ")))
     }
 
     /// Typed value of a cell, for JSON output.
@@ -247,7 +240,9 @@ impl Table {
                 }),
             "rating" => {
                 let t = raw.trim();
-                let n = t.parse::<i64>().unwrap_or_else(|_| t.matches('★').count() as i64);
+                let n = t
+                    .parse::<i64>()
+                    .unwrap_or_else(|_| t.matches('★').count() as i64);
                 json!(n)
             }
             "multi" => Value::Array(
@@ -301,7 +296,11 @@ impl Table {
             Value::Number(n) => n.to_string(),
             Value::Array(a) => a
                 .iter()
-                .map(|x| x.as_str().map(str::to_string).unwrap_or_else(|| x.to_string()))
+                .map(|x| {
+                    x.as_str()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| x.to_string())
+                })
                 .collect::<Vec<_>>()
                 .join(", "),
             Value::Object(_) => return Err(format!("{col}: objects can't go in a cell")),
@@ -427,10 +426,16 @@ impl Table {
                 let (k, v) = m.iter().next().expect("one");
                 (
                     self.col_index(k)?,
-                    v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()),
+                    v.as_str()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| v.to_string()),
                 )
             }
-            _ => return Err("row: give a 0-based index, a first-column value or {column: value}".into()),
+            _ => {
+                return Err(
+                    "row: give a 0-based index, a first-column value or {column: value}".into(),
+                );
+            }
         };
         let hits: Vec<usize> = (0..self.rows.len())
             .filter(|&i| self.rows[i][col].replace("\\|", "|").trim() == want.trim())
@@ -448,7 +453,9 @@ impl Table {
         match kind {
             "set" => {
                 let r = self.row_index(&op["row"])?;
-                let vals = op["values"].as_object().ok_or("set needs values {column: value}")?;
+                let vals = op["values"]
+                    .as_object()
+                    .ok_or("set needs values {column: value}")?;
                 for (k, v) in vals.clone() {
                     let i = self.col_index(&k)?;
                     let name = self.header[i].clone();
@@ -493,7 +500,11 @@ impl Table {
             "set_column" => {
                 let i = self.col_index(op["name"].as_str().ok_or("set_column needs name")?)?;
                 let mut name = self.header[i].clone();
-                if let Some(new) = op["rename"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(new) = op["rename"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
                     if new.contains('|') || self.header.iter().any(|h| h == new) {
                         return Err(format!("can't rename to '{new}'"));
                     }
@@ -530,7 +541,11 @@ impl Table {
                 let ty = self.col_type(&self.header[i]).to_string();
                 let opts: Vec<String> = self.schema["columns"][&self.header[i]]["options"]
                     .as_array()
-                    .map(|a| a.iter().filter_map(|o| o["name"].as_str().map(String::from)).collect())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|o| o["name"].as_str().map(String::from))
+                            .collect()
+                    })
                     .unwrap_or_default();
                 self.rows.sort_by(|a, b| {
                     let o = compare(&ty, &opts, &a[i], &b[i]);
@@ -543,7 +558,12 @@ impl Table {
         Ok(())
     }
 
-    fn set_col_type(&mut self, name: &str, ty: &str, options: Option<&Value>) -> Result<(), String> {
+    fn set_col_type(
+        &mut self,
+        name: &str,
+        ty: &str,
+        options: Option<&Value>,
+    ) -> Result<(), String> {
         if !TYPES.contains(&ty) {
             return Err(format!("unknown column type '{ty}' ({})", TYPES.join(", ")));
         }
@@ -573,10 +593,10 @@ impl Table {
                 .collect();
             c["options"] = Value::Array(opts);
         }
-        if ty == "text" {
-            if let Some(m) = self.schema["columns"].as_object_mut() {
-                m.remove(name);
-            }
+        if ty == "text"
+            && let Some(m) = self.schema["columns"].as_object_mut()
+        {
+            m.remove(name);
         }
         Ok(())
     }
@@ -586,7 +606,9 @@ impl Table {
         let mut out = String::new();
         let has_schema = self.schema.as_object().is_some_and(|m| {
             m.get("id").is_some_and(|v| !v.is_null())
-                || m.get("columns").and_then(Value::as_object).is_some_and(|c| !c.is_empty())
+                || m.get("columns")
+                    .and_then(Value::as_object)
+                    .is_some_and(|c| !c.is_empty())
         });
         if has_schema {
             let mut s = self.schema.clone();
@@ -599,8 +621,8 @@ impl Table {
             let mut l = String::from("|");
             for c in cells {
                 l.push(' ');
-                l.push_str(if c.is_empty() { "" } else { c });
-                l.push_str(if c.is_empty() { " |" } else { " |" });
+                l.push_str(c);
+                l.push_str(" |");
             }
             l
         };
@@ -676,7 +698,11 @@ fn compare(ty: &str, opts: &[String], a: &str, b: &str) -> std::cmp::Ordering {
             p(a).partial_cmp(&p(b)).unwrap_or(Ordering::Equal)
         }
         "select" => {
-            let pos = |s: &str| opts.iter().position(|o| o == s.trim()).unwrap_or(usize::MAX);
+            let pos = |s: &str| {
+                opts.iter()
+                    .position(|o| o == s.trim())
+                    .unwrap_or(usize::MAX)
+            };
             pos(a).cmp(&pos(b))
         }
         _ => a.to_lowercase().cmp(&b.to_lowercase()),
@@ -726,16 +752,28 @@ mod tests {
             .unwrap();
         t.apply(&json!({"op":"add_column","name":"Rating","type":"rating"}))
             .unwrap();
-        t.apply(&json!({"op":"set","row":2,"values":{"Rating":7}})).unwrap();
-        assert!(t.apply(&json!({"op":"add_column","name":"When","type":"date"})).is_ok());
-        assert!(t.apply(&json!({"op":"set","row":0,"values":{"When":"tomorrow"}})).is_err());
+        t.apply(&json!({"op":"set","row":2,"values":{"Rating":7}}))
+            .unwrap();
+        assert!(
+            t.apply(&json!({"op":"add_column","name":"When","type":"date"}))
+                .is_ok()
+        );
+        assert!(
+            t.apply(&json!({"op":"set","row":0,"values":{"When":"tomorrow"}}))
+                .is_err()
+        );
         t.apply(&json!({"op":"sort","by":"Status"})).unwrap();
         let md = t.to_markdown();
         let back = find(&md).remove(0);
         assert_eq!(back.rows.len(), 3);
         assert_eq!(back.rows[0][1], "Idea");
-        assert_eq!(back.rows.iter().find(|r| r[0] == "SCP-096").unwrap()[3], "5");
-        let opts = back.schema["columns"]["Status"]["options"].as_array().unwrap();
+        assert_eq!(
+            back.rows.iter().find(|r| r[0] == "SCP-096").unwrap()[3],
+            "5"
+        );
+        let opts = back.schema["columns"]["Status"]["options"]
+            .as_array()
+            .unwrap();
         assert!(opts.iter().any(|o| o["name"] == "Editing"));
         let spliced = splice(NOTE, t.start, t.end, &md);
         assert!(spliced.contains("SCP-096") && spliced.ends_with("```\n"));
@@ -744,8 +782,12 @@ mod tests {
 
     #[test]
     fn create_plain() {
-        let t = Table::new(None, &json!(["A", {"name":"B","type":"number"}]), &json!([["x", 2]]))
-            .unwrap();
+        let t = Table::new(
+            None,
+            &json!(["A", {"name":"B","type":"number"}]),
+            &json!([["x", 2]]),
+        )
+        .unwrap();
         let md = t.to_markdown();
         assert!(md.starts_with("<!-- mindcrab-table {\"columns\""));
         assert!(md.ends_with("| x | 2 |"));

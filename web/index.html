@@ -12,6 +12,10 @@
   <link rel="modulepreload" href="/icons.js">
   <link rel="modulepreload" href="/i18n.js">
   <link rel="modulepreload" href="/views.js">
+  <link rel="modulepreload" href="/vendor/cm.js">
+  <link rel="modulepreload" href="/editor.js">
+  <link rel="modulepreload" href="/blocks.js">
+  <link rel="modulepreload" href="/docs.js">
   <script type="module" src="/app.js"></script>
 </head>
 <body>
@@ -77,6 +81,8 @@
           <div class="title-large note-title" id="note-title"></div>
         </div>
         <span class="save-state label-medium" id="save-state"></span>
+        <button class="icon-btn note-only" id="open-comments" type="button" data-i18n-title="comments.title"><i data-icon="comment"></i><span class="dot-badge" id="comments-badge" hidden></span></button>
+        <button class="btn tonal share-btn note-only" id="open-share" type="button"><i data-icon="share"></i><span data-i18n="share.button"></span></button>
         <div class="segmented" id="mode-switch" role="group">
           <button type="button" data-mode="edit" data-i18n-title="mode.edit"><i data-icon="edit"></i></button>
           <button type="button" data-mode="split" data-i18n-title="mode.split" class="hide-mobile"><i data-icon="vertical_split"></i></button>
@@ -100,9 +106,16 @@
             <button type="button" data-fmt="code" data-i18n-title="fmt.code"><i data-icon="code"></i></button>
             <button type="button" data-fmt="wikilink" data-i18n-title="fmt.wikilink"><i data-icon="add_link"></i></button>
             <button type="button" data-fmt="tag" data-i18n-title="fmt.tag"><i data-icon="tag"></i></button>
-            <button type="button" data-fmt="base" data-i18n-title="fmt.base"><i data-icon="table"></i></button>
+            <span class="tb-sep"></span>
+            <button type="button" data-fmt="table" data-i18n-title="fmt.table"><i data-icon="table"></i></button>
+            <button type="button" data-fmt="chart" data-i18n-title="fmt.chart"><i data-icon="bar_chart"></i></button>
+            <button type="button" data-fmt="callout" data-i18n-title="fmt.callout"><i data-icon="lightbulb"></i></button>
+            <button type="button" data-fmt="html" data-i18n-title="fmt.html"><i data-icon="web"></i></button>
+            <button type="button" data-fmt="base" data-i18n-title="fmt.base"><i data-icon="dataset"></i></button>
             <button type="button" data-fmt="template" data-i18n-title="fmt.template"><i data-icon="note_stack"></i></button>
             <button type="button" data-fmt="attach" data-i18n-title="fmt.attach"><i data-icon="attach_file"></i></button>
+            <span class="tb-sep"></span>
+            <button type="button" data-fmt="comment" data-i18n-title="comments.add"><i data-icon="add_comment"></i></button>
             <input type="file" id="file-input" hidden multiple>
           </div>
           <details class="props-editor" id="props-editor">
@@ -110,10 +123,13 @@
             <div class="props-rows" id="props-rows"></div>
           </details>
           <div class="panes" id="panes">
-            <div class="editor-wrap">
-              <textarea id="editor" class="editor" spellcheck="false" autocapitalize="sentences"></textarea>
+            <div class="editor-wrap" id="editor-wrap">
+              <div class="doc-head" id="doc-head"></div>
+              <div id="editor" class="editor"></div>
             </div>
-            <article class="preview markdown" id="preview"></article>
+            <div class="preview-wrap" id="preview-wrap">
+              <article class="preview markdown" id="preview"></article>
+            </div>
           </div>
         </section>
 
@@ -150,6 +166,8 @@
     <aside class="side-panel" id="side-panel">
       <div class="tabs" role="tablist">
         <button type="button" role="tab" data-tab="links" class="active"><i data-icon="link"></i><span data-i18n="panel.links"></span></button>
+        <button type="button" role="tab" data-tab="comments"><i data-icon="comment"></i><span data-i18n="comments.title"></span><span class="tab-count"></span></button>
+        <button type="button" role="tab" data-tab="outline"><i data-icon="toc"></i><span data-i18n="outline.title"></span></button>
         <button type="button" role="tab" data-tab="history"><i data-icon="history"></i><span data-i18n="panel.history"></span></button>
         <button type="button" role="tab" data-tab="info"><i data-icon="info"></i><span data-i18n="panel.info"></span></button>
         <button class="icon-btn close-panel" id="close-panel" type="button"><i data-icon="close"></i></button>
@@ -249,6 +267,27 @@
         <button class="btn filled" value="ok" type="submit" data-i18n="action.save"></button>
       </div>
     </form>
+  </dialog>
+
+  <!-- Share a note (public read-only link) -->
+  <dialog class="dialog basic" id="docshare-dialog">
+    <div class="dialog-head">
+      <h2 class="headline-small"><span data-i18n="share.dialogTitle"></span> · <span id="share-note-name"></span></h2>
+      <button class="icon-btn" type="button" data-close><i data-icon="close"></i></button>
+    </div>
+    <p class="body-medium muted" data-i18n="share.intro"></p>
+    <div class="share-create">
+      <label class="select-field"><span class="label-medium muted" data-i18n="share.expires"></span>
+        <select id="share-days">
+          <option value="" data-i18n="share.never"></option>
+          <option value="1" data-i18n="share.day1"></option>
+          <option value="7" data-i18n="share.day7"></option>
+          <option value="30" data-i18n="share.day30"></option>
+        </select>
+      </label>
+      <button class="btn filled" type="button" id="share-create"><i data-icon="add_link"></i><span data-i18n="share.create"></span></button>
+    </div>
+    <div id="share-links" class="share-links"></div>
   </dialog>
 
   <!-- Settings -->

@@ -2,6 +2,9 @@
 import { ICONS } from "/icons.js";
 import { t, applyI18n, LANG } from "/i18n.js";
 import { createViews } from "/views.js";
+import { createEditor, chartTable } from "/editor.js";
+import * as blocks from "/blocks.js";
+import { createDocs } from "/docs.js";
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -97,6 +100,30 @@ const S = {
   offline: !navigator.onLine,
 };
 
+// ------------------------------------------------------------------ editor (CodeMirror live preview)
+const ed = createEditor($("#editor"), {
+  icon: (n) => icon(n),
+  spellcheck: store.get("spell", false),
+  live: S.mode === "edit",
+  fileUrl: (target) => { const p = resolveName(target); return p ? "/api/file/" + encPath(p) : null; },
+  artifactUrl: (target) => { const p = resolveName(target); return p ? "/api/artifact/" + encPath(p) : null; },
+  openLink: (target) => openWikilink(target),
+  openUrl: (href) => { if (/^https?:|^mailto:/.test(href)) window.open(href, "_blank", "noopener"); else openWikilink(decodeURIComponent(href)); },
+  openTag: (tag) => (location.hash = "#/tag/" + encodeURIComponent(tag)),
+  openDate: (d) => openDaily(d),
+  chartData: (spec) => docs.chartData(spec),
+  renderMermaid: (el, code) => { el.innerHTML = `<pre><code class="language-mermaid">${esc(code)}</code></pre>`; enhance(el); },
+  renderBase: (el, spec) => renderBase(el, spec),
+  noteEmbed: (el, target) => docs.noteEmbed(el, target),
+  onComment: (sel) => docs.newComment(sel),
+  onSuggest: (sel) => docs.newSuggestion(sel),
+  onCommentClick: (id) => docs.showComment(id),
+  onSuggestion: (id, accept) => docs.decideSuggestion(id, accept),
+  slashCommand: (cmd) => FMT[cmd]?.(),
+  openProps: () => { const d = $("#props-editor"); const show = !d.classList.contains("show"); d.classList.toggle("show", show); d.open = show; if (show) d.querySelector("input")?.focus(); },
+  afterInsert: () => updateSuggest(),
+});
+
 // ------------------------------------------------------------------ theme
 const HUES = [285, 255, 215, 165, 125, 75, 35, 350];
 function applyTheme() {
@@ -109,7 +136,7 @@ function applyTheme() {
   root.classList.toggle("dark", dark);
   root.dataset.theme = theme;
   document.body.classList.toggle("wide", store.get("wide", false));
-  $("#editor").spellcheck = store.get("spell", false);
+  ed.setSpellcheck(store.get("spell", false));
   requestAnimationFrame(() => {
     const c = getComputedStyle(document.body).backgroundColor;
     $('meta[name="theme-color"]').content = c;
@@ -198,7 +225,7 @@ function openMenu(anchor, items) {
 }
 document.addEventListener("pointerdown", (e) => {
   if (!e.target.closest("#menu")) closeMenu();
-  if (!e.target.closest("#suggest") && e.target !== $("#editor")) hideSuggest();
+  if (!e.target.closest("#suggest") && !ed.view.dom.contains(e.target)) hideSuggest();
 });
 
 function dialogPrompt({ title, text = "", label = "", value = "", ok = t("action.create"), input = true, danger = false, select = null }) {
@@ -278,6 +305,9 @@ function setMode(mode) {
   v.classList.remove("mode-edit", "mode-split", "mode-preview");
   v.classList.add("mode-" + mode);
   $$("#mode-switch button").forEach((b) => b.classList.toggle("on", b.dataset.mode === mode));
+  ed.setLive(mode === "edit");
+  const head = $("#doc-head");
+  (mode === "preview" ? $("#preview-wrap") : $("#editor-wrap")).prepend(head);
   if (mode !== "edit") renderPreview(true);
 }
 
@@ -295,12 +325,14 @@ function showView(name) {
   const noteOnly = name === "note";
   $("#mode-switch").style.visibility = noteOnly ? "" : "hidden";
   $("#note-menu").style.visibility = noteOnly ? "" : "hidden";
+  $$(".note-only").forEach((el) => (el.hidden = !noteOnly));
   $("#save-state").hidden = !noteOnly;
   $("#nav-graph").classList.toggle("on", name === "graph");
   if (!noteOnly) { $("#crumbs").textContent = ""; }
 }
 
 async function showPage(name, title) {
+  S.artifactPath = null;
   // Leave the note only once its save finished; a note still loading must not take over.
   const seq = ++openSeq;
   flushDraft();
@@ -327,6 +359,7 @@ async function loadTree() {
   S.notes = data.notes;
   S.folders = data.folders;
   S.canvases = data.canvases || [];
+  S.files = data.files || [];
   S.hidden = new Set(data.hidden || []);
   const pb = $("#pending-badge");
   pb.hidden = !data.pending;
@@ -338,14 +371,14 @@ async function loadTree() {
 }
 
 function buildTree() {
-  const root = { name: "", path: "", folders: new Map(), notes: [], canvases: [] };
+  const root = { name: "", path: "", folders: new Map(), notes: [], canvases: [], artifacts: [] };
   const ensure = (path) => {
     let node = root;
     if (!path) return node;
     let acc = "";
     for (const seg of path.split("/")) {
       acc = acc ? `${acc}/${seg}` : seg;
-      if (!node.folders.has(seg)) node.folders.set(seg, { name: seg, path: acc, folders: new Map(), notes: [], canvases: [] });
+      if (!node.folders.has(seg)) node.folders.set(seg, { name: seg, path: acc, folders: new Map(), notes: [], canvases: [], artifacts: [] });
       node = node.folders.get(seg);
     }
     return node;
@@ -353,6 +386,7 @@ function buildTree() {
   S.folders.forEach(ensure);
   for (const n of S.notes) ensure(dirOf(n.path)).notes.push(n);
   for (const c of S.canvases || []) ensure(dirOf(c)).canvases.push(c);
+  for (const f of S.files || []) if (/\.html?$/i.test(f)) ensure(dirOf(f)).artifacts.push(f);
   return root;
 }
 
@@ -383,6 +417,11 @@ function renderTree() {
       li.innerHTML = `<div class="tree-row${c === S.canvasPath ? " on" : ""}" data-canvas="${esc(c)}" tabindex="0">${I("dashboard")}<span class="name">${esc(c.split("/").pop().replace(/\.canvas$/i, ""))}</span></div>`;
       parent.append(li);
     }
+    for (const a of (node.artifacts || []).sort((x, y) => coll.compare(x, y))) {
+      const li = document.createElement("li");
+      li.innerHTML = `<div class="tree-row${a === S.artifactPath ? " on" : ""}" data-artifact="${esc(a)}" tabindex="0">${I("web")}<span class="name">${esc(a.split("/").pop())}</span></div>`;
+      parent.append(li);
+    }
   };
   walk(root, frag);
   ul.replaceChildren(frag);
@@ -405,6 +444,7 @@ $("#tree").addEventListener("click", (e) => {
   const row = e.target.closest(".tree-row");
   if (!row) return;
   if (row.dataset.canvas) { location.hash = "#/c/" + encPath(row.dataset.canvas); return; }
+  if (row.dataset.artifact) { location.hash = "#/a/" + encPath(row.dataset.artifact); return; }
   if (e.target.closest(".more")) {
     e.stopPropagation();
     return row.dataset.note ? noteMenu(e.target.closest(".more"), row.dataset.note) : folderMenu(e.target.closest(".more"), row.dataset.folder);
@@ -426,7 +466,7 @@ $("#tree").addEventListener("keydown", (e) => {
 });
 $("#tree").addEventListener("contextmenu", (e) => {
   const row = e.target.closest(".tree-row");
-  if (!row || row.dataset.canvas) return;
+  if (!row || row.dataset.canvas || row.dataset.artifact) return;
   e.preventDefault();
   const at = { x: e.clientX, y: e.clientY };
   row.dataset.note ? noteMenu(at, row.dataset.note) : folderMenu(at, row.dataset.folder);
@@ -460,6 +500,10 @@ function noteMenu(anchor, path) {
   openMenu(anchor, [
     { icon: "drive_file_rename", label: t("action.rename"), run: () => promptRename(path) },
     { icon: "content_copy", label: t("action.copyLink"), run: () => copy(`[[${linkName(path)}]]`) },
+    { icon: "share", label: t("share.button"), run: () => docs.shareDialog() },
+    { icon: "download", label: t("export.title"), run: () => setTimeout(() => openMenu($("#note-menu"), docs.exportItems(path)), 0) },
+    { icon: "comment", label: t("comments.title"), run: () => docs.openCommentsTab() },
+    { icon: "toc", label: t("outline.title"), run: () => { $('.tabs [data-tab="outline"]').click(); setPanel(true); } },
     "-",
     { icon: "delete", label: t("action.delete"), danger: true, run: () => deleteNote(path) },
   ]);
@@ -514,13 +558,13 @@ async function openNote(path, { keepScroll = false, note = null } = {}) {
     if (seq !== openSeq) return;
   }
   opening = null; // from here on S.path names it
-  const ed = $("#editor");
   const scroll = keepScroll ? [ed.scrollTop, ed.selectionStart] : null;
   S.path = note.path;
   S.note = note;
   S.content = note.content;
   S.dirty = false;
-  ed.value = note.content;
+  if (keepScroll) ed.value = note.content; else ed.load(note.content);
+  docs.onOpen(note);
   if (scroll) { ed.scrollTop = scroll[0]; ed.selectionStart = ed.selectionEnd = Math.min(scroll[1], ed.value.length); }
   else { ed.scrollTop = 0; ed.setSelectionRange(0, 0); }
   showView("note");
@@ -578,14 +622,14 @@ function cancelDraft() {
 function runDraft(job) {
   if (draftJob === job) cancelDraft();
   if (S.note !== job.note || S.path !== job.path) return;
-  const text = $("#editor").value;
+  const text = ed.value;
   if (text !== S.content) drafts.put(job.path, text, job.note.hash);
   else drafts.clear(job.path);
 }
 const flushDraft = () => { if (draftJob) runDraft(draftJob); };
 
 function onEdit() {
-  S.dirty = $("#editor").value !== S.content;
+  S.dirty = ed.value !== S.content;
   scheduleDraft();
   setSaveState(S.dirty ? "dirty" : "saved");
   clearTimeout(S.saveTimer);
@@ -601,7 +645,7 @@ async function save({ force = false, keepalive = false, leaving = false } = {}) 
   if (!S.path || !S.note || (!S.dirty && !force)) return;
   let release, reload = null;
   S.saving = new Promise((r) => (release = r));
-  try { reload = await put(S.note, S.path, $("#editor").value, force, keepalive); }
+  try { reload = await put(S.note, S.path, ed.value, force, keepalive); }
   catch (e) { fail(e); }
   finally { S.saving = null; release(); }
   // Reopening the note waits for S.saving, so it can only run once the lock is released.
@@ -617,7 +661,7 @@ async function put(note, path, content, force, keepalive) {
     const r = await api("PUT", "/api/note", { path, content, expected_hash: force ? null : note.hash }, { keepalive });
     note.hash = r.hash;
     const open = S.note === note;
-    if (open) { S.content = content; S.dirty = $("#editor").value !== content; }
+    if (open) { S.content = content; S.dirty = ed.value !== content; }
     // The server has `content` now: a draft that is not newer than that is obsolete.
     const d = drafts.get(path);
     if (open && !S.dirty) { cancelDraft(); drafts.clear(path); }
@@ -634,7 +678,7 @@ async function put(note, path, content, force, keepalive) {
     if (e.status === 0 || e.status === 409) {
       // Keep the text on this device: synced once back online, or settled when the note is opened.
       if (open) {
-        drafts.put(path, $("#editor").value, note.hash);
+        drafts.put(path, ed.value, note.hash);
         setSaveState("offline");
         S.saveTimer = setTimeout(save, 15000);
       } else {
@@ -664,9 +708,9 @@ async function conflict(note, path) {
   setSaveState("error");
   const overwrite = await dialogPrompt({ title: t("conflict.title"), text: t("conflict.body"), input: false, ok: t("action.overwrite"), danger: true });
   if (S.note !== note) return null;
-  if (overwrite) return put(note, path, $("#editor").value, true, false);
+  if (overwrite) return put(note, path, ed.value, true, false);
   // Keep the server version; the local text stays one "Undo" away.
-  const local = $("#editor").value;
+  const local = ed.value;
   cancelDraft();
   drafts.clear(path);
   clearTimeout(S.saveTimer);
@@ -676,7 +720,7 @@ async function conflict(note, path) {
 async function reloadAfterConflict({ path, local }) {
   try { await openNote(path, { keepScroll: true }); } catch (e) { return fail(e); }
   if (S.path !== path) return;
-  toast(t("action.reload"), { label: t("action.undo"), run: () => { if (S.path === path) { $("#editor").value = local; onEdit(); } } });
+  toast(t("action.reload"), { label: t("action.undo"), run: () => { if (S.path === path) { ed.value = local; onEdit(); } } });
 }
 
 // Drafts of other notes edited offline are uploaded once the server is reachable again. Each one
@@ -712,10 +756,10 @@ function renderPreview(now = false) {
     if (!S.path || S.mode === "edit") return;
     const seq = ++previewSeq;
     try {
-      const r = await api("POST", "/api/render", { path: S.path, content: $("#editor").value });
+      const r = await api("POST", "/api/render", { path: S.path, content: ed.value });
       if (seq !== previewSeq) return;
       const pv = $("#preview");
-      const props = Object.entries(r.frontmatter || {}).filter(([k]) => k !== "title");
+      const props = Object.entries(r.frontmatter || {}).filter(([k]) => !["title", "icon", "cover"].includes(k));
       const propsHtml = props.length
         ? `<div class="props">${props.map(([k, v]) => `<span class="prop"><b>${esc(k)}</b>${esc(Array.isArray(v) ? v.join(", ") : typeof v === "object" ? JSON.stringify(v) : v)}</span>`).join("")}</div>`
         : "";
@@ -727,7 +771,7 @@ function renderPreview(now = false) {
       if (S.pendingAnchor) { scrollToHeading(S.pendingAnchor); S.pendingAnchor = null; }
     } catch (e) {
       if (e.status === 0 && seq === previewSeq) {
-        $("#preview").innerHTML = `<p class="muted">${esc(t("preview.offline"))}</p><pre>${esc($("#editor").value)}</pre>`;
+        $("#preview").innerHTML = `<p class="muted">${esc(t("preview.offline"))}</p><pre>${esc(ed.value)}</pre>`;
       } else fail(e);
     }
   }, now ? 0 : 250);
@@ -768,7 +812,6 @@ function taskLine(lines, n) {
 $("#preview").addEventListener("change", (e) => {
   const cb = e.target;
   if (cb.type !== "checkbox" || cb.dataset.task === undefined) return;
-  const ed = $("#editor");
   const lines = ed.value.split("\n");
   const hit = taskLine(lines, +cb.dataset.task);
   // Source changed since this preview was rendered: redraw rather than toggle a wrong line.
@@ -805,7 +848,7 @@ async function newNote(folder) {
     await loadTree();
     S.mode === "preview" && setMode("edit");
     go(r.path);
-    setTimeout(() => { const ed = $("#editor"); ed.focus(); ed.setSelectionRange(ed.value.length, ed.value.length); }, 150);
+    setTimeout(() => { ed.focus(); ed.setSelectionRange(ed.value.length, ed.value.length); }, 150);
   } catch (e) {
     if (e.status === 409) go((name.toLowerCase().endsWith(".md") ? name : name + ".md").replace(/^\/+/, ""));
     else fail(e);
@@ -899,8 +942,45 @@ async function deleteFolder(folder) {
   try { await api("DELETE", "/api/folder?path=" + encodeURIComponent(folder)); await loadTree(); } catch (e) { fail(e); }
 }
 
-async function openDaily() {
-  try { const r = await api("POST", "/api/daily", {}); await loadTree(); go(r.path); } catch (e) { fail(e); }
+async function openDaily(date) {
+  try { const r = await api("POST", "/api/daily", typeof date === "string" ? { date } : {}); await loadTree(); go(r.path); } catch (e) { fail(e); }
+}
+
+/** Note path for a [[link]] target (name, title or path), or null. */
+function resolveName(target) {
+  const name = String(target || "").replace(/#.*$/, "").trim();
+  if (!name) return null;
+  const f = fold(name.replace(/\.md$/i, ""));
+  const n = S.notes.find((x) => fold(x.path.replace(/\.md$/i, "")) === f) || S.notes.find((x) => fold(stem(x.path)) === f) || S.notes.find((x) => fold(x.title || "") === f);
+  if (n) return n.path;
+  // Attachments: match by file name.
+  const file = (S.files || []).find((p) => fold(p) === fold(name) || fold(p.split("/").pop()) === fold(name.split("/").pop()));
+  return file || (name.includes(".") && !/\.md$/i.test(name) ? name : null);
+}
+function openWikilink(target) {
+  const [name, anchor] = String(target).split("#");
+  if (!name && anchor) return scrollToHeading(anchor);
+  const p = resolveName(name);
+  if (p && /\.md$/i.test(p)) { if (anchor) S.pendingAnchor = anchor; return go(p); }
+  if (p && /\.canvas$/i.test(p)) return (location.hash = "#/c/" + encPath(p));
+  if (p && S.files?.includes(p)) return window.open("/api/file/" + encPath(p), "_blank", "noopener");
+  location.hash = "#/new/" + encodeURIComponent(name);
+}
+
+/** Smart tables and charts in the preview read from (and write to) the editor text. */
+function previewBlocks() {
+  return {
+    dateHref: (d) => "#/date/" + d,
+    tableAt: (line) => blocks.findTables(ed.value).find((x) => x.start === line),
+    onTableChange: (src, next) => {
+      const cur = blocks.findTables(ed.value).find((x) => x.start === src.start);
+      if (!cur) return renderPreview(true);
+      ed.value = blocks.spliceLines(ed.value, cur.start, cur.end, blocks.tableToMarkdown(next));
+      onEdit();
+      renderPreview(true);
+    },
+    chartData: (spec) => chartTable(ed.value, spec.table) ?? null,
+  };
 }
 
 async function copy(text) {
@@ -921,16 +1001,8 @@ async function copy(text) {
 }
 
 // ------------------------------------------------------------------ editor
-const ed = $("#editor");
 function insert(text, selectFrom, selectTo) {
-  ed.focus();
-  const start = ed.selectionStart;
-  // execCommand keeps the native undo stack; fall back to setRangeText.
-  if (!document.execCommand("insertText", false, text)) {
-    ed.setRangeText(text, ed.selectionStart, ed.selectionEnd, "end");
-    onEdit();
-  }
-  if (selectFrom !== undefined) ed.setSelectionRange(start + selectFrom, start + (selectTo ?? selectFrom));
+  ed.insert(text, selectFrom, selectTo);
 }
 function wrap(before, after = before, placeholder = "") {
   const s = ed.selectionStart, e = ed.selectionEnd;
@@ -945,12 +1017,17 @@ function linePrefix(prefix) {
   ed.setSelectionRange(s + prefix.length, s + prefix.length);
 }
 const FMT = {
-  bold: () => wrap("**", "**", "text"),
-  italic: () => wrap("*", "*", "text"),
-  heading: () => linePrefix("## "),
-  list: () => linePrefix("- "),
-  task: () => linePrefix("- [ ] "),
-  quote: () => linePrefix("> "),
+  bold: () => ed.format("bold"),
+  italic: () => ed.format("italic"),
+  heading: () => ed.format("h2"),
+  list: () => ed.format("bullet"),
+  task: () => ed.format("task"),
+  quote: () => ed.format("quote"),
+  table: () => ed.insertBlock(blocks.newTableMarkdown()),
+  chart: () => { const b = "```chart\ntype: bar\ntitle: \nx: \ny: count\ntable: \n```"; ed.insertBlock(b, 25); },
+  callout: () => { const b = `> [!note] ${t("slash.calloutTitle")}\n> `; ed.insertBlock(b); },
+  html: () => ed.insertBlock("```html\n<div style=\"font-family:system-ui;padding:24px\">\n  <h2>Merhaba</h2>\n</div>\n```", 8),
+  comment: () => docs.commentOnSelection(),
   code: () => (ed.value.slice(ed.selectionStart, ed.selectionEnd).includes("\n") ? wrap("```\n", "\n```") : wrap("`", "`", "code")),
   wikilink: () => { wrap("[[", "]]"); setTimeout(updateSuggest, 0); },
   tag: () => insert("#"),
@@ -991,40 +1068,7 @@ $("#toolbar").addEventListener("mousedown", (e) => e.target.closest("button") &&
 $("#toolbar").addEventListener("click", (e) => { const b = e.target.closest("button[data-fmt]"); if (b) FMT[b.dataset.fmt](); });
 
 ed.addEventListener("input", () => { onEdit(); updateSuggest(); });
-ed.addEventListener("keydown", (e) => {
-  if (suggestKey(e)) return;
-  const mod = e.ctrlKey || e.metaKey;
-  if (mod && e.key === "b") { e.preventDefault(); FMT.bold(); }
-  else if (mod && e.key === "i") { e.preventDefault(); FMT.italic(); }
-  else if (e.key === "Tab" && !mod && !e.altKey) {
-    e.preventDefault();
-    const s = ed.selectionStart;
-    const ls = ed.value.lastIndexOf("\n", s - 1) + 1;
-    const line = ed.value.slice(ls, s);
-    if (/^\s*([-*+]|\d+[.)])\s/.test(line) || e.shiftKey) {
-      if (e.shiftKey) {
-        const m = ed.value.slice(ls).match(/^( {1,2}|\t)/);
-        if (m) { ed.setSelectionRange(ls, ls + m[0].length); insert(""); ed.setSelectionRange(s - m[0].length, s - m[0].length); }
-      } else { ed.setSelectionRange(ls, ls); insert("  "); ed.setSelectionRange(s + 2, s + 2); }
-    } else insert("  ");
-  } else if (e.key === "Enter" && !mod && !e.shiftKey && ed.selectionStart === ed.selectionEnd) {
-    const s = ed.selectionStart;
-    const ls = ed.value.lastIndexOf("\n", s - 1) + 1;
-    const line = ed.value.slice(ls, s);
-    const m = line.match(/^(\s*)([-*+]|(\d+)([.)]))(\s+)(\[[ xX]\]\s+)?/);
-    if (!m) return;
-    e.preventDefault();
-    if (line.trim() === m[0].trim()) {
-      // empty item → end the list
-      ed.setSelectionRange(ls, s);
-      insert("");
-      ed.setSelectionRange(ls, ls); // Chrome may leave the caret before a trailing newline
-      return;
-    }
-    const marker = m[3] ? `${+m[3] + 1}${m[4]}` : m[2];
-    insert(`\n${m[1]}${marker}${m[5]}${m[6] ? "[ ] " : ""}`);
-  }
-});
+ed.addEventListener("keydown", (e) => { suggestKey(e); });
 ed.addEventListener("blur", () => { if (S.dirty) save(); setTimeout(hideSuggest, 150); });
 
 // Paste / drop files → upload to attachments and embed.
@@ -1052,32 +1096,9 @@ $("#file-input").addEventListener("change", (e) => { uploadFiles([...e.target.fi
 
 // ------------------------------------------------------------------ [[ autocomplete
 const sug = { items: [], active: 0, start: 0, anchor: null };
-// One hidden mirror of the textarea measures caret coordinates. It is filled
-// only for the measurement and emptied again, and the result is kept for the
-// whole [[ … ]] session (the popup stays anchored where the link starts).
-let mirror = null;
-function caretOffset(pos) {
-  if (!mirror) {
-    mirror = document.createElement("div");
-    mirror.setAttribute("aria-hidden", "true");
-    mirror.append(document.createTextNode(""), document.createElement("span"));
-    mirror.lastChild.textContent = "​";
-    document.body.append(mirror);
-  }
-  const cs = getComputedStyle(ed);
-  for (const p of ["fontFamily", "fontSize", "lineHeight", "paddingTop", "paddingLeft", "paddingRight", "letterSpacing", "tabSize", "boxSizing"]) mirror.style[p] = cs[p];
-  Object.assign(mirror.style, { position: "absolute", visibility: "hidden", pointerEvents: "none", whiteSpace: "pre-wrap", overflowWrap: "break-word", width: ed.clientWidth + "px", top: 0, left: 0 });
-  mirror.firstChild.data = ed.value.slice(0, pos);
-  const span = mirror.lastChild;
-  const off = { left: span.offsetLeft, top: span.offsetTop, lh: parseFloat(cs.lineHeight), pos, width: ed.clientWidth };
-  mirror.firstChild.data = "";
-  return off;
-}
 function caretXY() {
-  const a = sug.anchor;
-  if (!a || a.pos !== sug.start || a.width !== ed.clientWidth) sug.anchor = caretOffset(sug.start);
-  const r = ed.getBoundingClientRect();
-  return { x: r.left + sug.anchor.left - ed.scrollLeft, y: r.top + sug.anchor.top - ed.scrollTop + sug.anchor.lh };
+  const c = ed.coordsAt(sug.start) || { left: 0, bottom: 0 };
+  return { x: c.left, y: c.bottom - 18 };
 }
 // Folded name/title/path per note object; S.notes gets new objects when the tree changes.
 const foldCache = new WeakMap();
@@ -1171,6 +1192,12 @@ async function loadPanel() {
                  : `<a class="panel-item missing" href="#/new/${encodeURIComponent(l.target)}"><span class="t">${esc(l.target)}</span><span class="c">${esc(t("links.missing"))}</span></a>`)) +
         sec(t("links.unlinked"), r.unlinked.map((h) => item(h.path, stem(h.path), h.snippet.replace(/[]/g, "")))) +
         (S.semantic ? sec(t("links.related"), rel.related.map((x) => item(x.path, stem(x.path), x.snippet))) : "");
+    } else if (S.tab === "comments") {
+      await docs.loadNotes(path);
+      if (stale()) return;
+      docs.renderComments(body);
+    } else if (S.tab === "outline") {
+      docs.renderOutline(body);
     } else if (S.tab === "history") {
       const r = await api("GET", "/api/history?path=" + encodeURIComponent(path));
       if (stale()) return;
@@ -1179,12 +1206,12 @@ async function loadPanel() {
         : `<p class="panel-empty">${esc(t("history.none"))}</p>`;
     } else {
       const n = S.note;
-      const words = ($("#editor").value.match(/[\p{L}\p{N}]+/gu) || []).length;
+      const words = (ed.value.match(/[\p{L}\p{N}]+/gu) || []).length;
       const fm = Object.entries(n.frontmatter || {});
       body.innerHTML = `<div class="panel-section"><dl class="kv">
         <dt>${esc(t("info.path"))}</dt><dd>${esc(n.path)}</dd>
         <dt>${esc(t("info.modified"))}</dt><dd>${esc(fmtFull(n.mtime))}</dd>
-        <dt>${esc(t("info.size"))}</dt><dd>${fmtSize(new Blob([$("#editor").value]).size)}</dd>
+        <dt>${esc(t("info.size"))}</dt><dd>${fmtSize(new Blob([ed.value]).size)}</dd>
         <dt>${esc(t("info.words"))}</dt><dd>${words}</dd></dl></div>
         <div class="panel-section"><h4>${esc(t("info.tags"))}</h4><div class="chips" style="padding:0 4px">${n.tags.map((x) => `<a class="chip" href="#/tag/${encodeURIComponent(x)}">#${esc(x)}</a>`).join("") || `<span class="panel-empty">${esc(t("links.none"))}</span>`}</div></div>
         ${fm.length ? `<div class="panel-section"><h4>${esc(t("info.props"))}</h4><dl class="kv">${fm.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(typeof v === "object" ? JSON.stringify(v) : v)}</dd>`).join("")}</dl></div>` : ""}`;
@@ -1245,7 +1272,7 @@ async function showRevision(id) {
     const r = await api("GET", "/api/revision?id=" + id);
     const d = $("#revision-dialog");
     $("#revision-title").textContent = `${t("history.title")} #${id}`;
-    $("#revision-body").innerHTML = renderDiff($("#editor").value, r.content);
+    $("#revision-body").innerHTML = renderDiff(ed.value, r.content);
     $("#revision-restore").onclick = async () => {
       try {
         if (S.dirty) await save();
@@ -1511,7 +1538,10 @@ async function route() {
     if (h === "/activity") return await views.showActivity();
     if (h === "/review") return await views.showReview();
     if (h === "/daily") { history.replaceState(null, "", location.pathname); return openDaily(); }
+    if (h.startsWith("/date/")) { history.replaceState(null, "", location.pathname); return openDaily(h.slice(6)); }
+    if (h.startsWith("/find/")) { history.replaceState(null, "", location.pathname); return openWikilink(decodeURIComponent(h.slice(6))); }
     if (h.startsWith("/c/")) return await showCanvas(decodeURIComponent(h.slice(3)));
+    if (h.startsWith("/a/")) return await docs.showArtifact(decodeURIComponent(h.slice(3)));
     if (h === "/share" || h === "/share-failed") {
       history.replaceState(null, "", location.pathname);
       if (h === "/share-failed") toast(t("share.failed"));
@@ -1527,15 +1557,15 @@ async function route() {
 addEventListener("hashchange", route);
 
 // ------------------------------------------------------------------ sync with other devices / AI edits
-async function poll() {
-  if (document.hidden || $("#app").hidden) return;
+async function poll(force = false) {
+  if ((document.hidden && !force) || $("#app").hidden) return;
   try {
     const before = S.notes.find((n) => n.path === S.path)?.mtime;
     await loadTree(); // marks the open note itself; no folder expanding or scrolling from a poll
     loadTags().catch(() => {});
     views.refreshTaskBadge();
     const now = S.notes.find((n) => n.path === S.path);
-    if (S.view === "note" && S.path && !S.dirty && !S.saving && now && now.mtime !== before && document.activeElement !== ed && !$("dialog[open]")) {
+    if (S.view === "note" && S.path && !S.dirty && !S.saving && now && now.mtime !== before && !$("dialog[open]")) {
       const path = S.path, note = S.note;
       const fresh = await api("GET", "/api/note?path=" + encodeURIComponent(path));
       // Hand this answer to openNote rather than fetching the note a second time.
@@ -1543,7 +1573,7 @@ async function poll() {
     }
   } catch {}
 }
-setInterval(poll, 20000);
+setInterval(poll, 60000);
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) return poll();
   flushDraft();
@@ -1568,6 +1598,8 @@ $("#new-canvas").onclick = () => newCanvas(S.path ? dirOf(S.path) : "");
 $("#open-daily").onclick = openDaily;
 $("#nav-graph").onclick = () => (location.hash = "#/graph");
 $("#nav-settings").onclick = openSettings;
+$("#open-share").onclick = () => docs.shareDialog();
+$("#open-comments").onclick = () => docs.openCommentsTab();
 $("#mode-switch").onclick = (e) => { const b = e.target.closest("button"); if (b) setMode(b.dataset.mode); };
 $("#note-title").onclick = () => S.view === "note" && S.path && promptRename(S.path);
 $("#note-menu").onclick = (e) => {
@@ -1614,6 +1646,7 @@ function loadCss(href) {
 }
 let mermaidReady = null;
 async function enhance(root) {
+  blocks.hydrate(root, root.id === "preview" ? previewBlocks() : { dateHref: (d) => "#/date/" + d });
   const math = root.querySelectorAll(".math-inline, .math-display");
   if (math.length) {
     loadCss("/vendor/katex/katex.min.css");
@@ -1912,6 +1945,8 @@ $("#props-rows").addEventListener("click", (e) => {
 let propsTimer;
 ed.addEventListener("input", () => { clearTimeout(propsTimer); propsTimer = setTimeout(renderProps, 600); });
 
+blocks.setIconRenderer(icon);
+const docs = createDocs({ $, $$, esc, api, t, toast, fail, I, go, S, ed, fmtTime, fmtFull, stem, dirOf, encPath, dialogPrompt, store, LANG, copy, openMenu, loadTree, loadPanel, setPanel, panelOpen, openNote, onEdit, save, renderPreview, enhance, resolveName, poll, renderProps, showPage, setMode });
 const views = createViews({ $, $$, esc, api, t, toast, fail, I, go, S, fmtTime, fmtFull, stem, dirOf, encPath, dialogPrompt, store, LANG, renderDiff, copy, showPage, loadTree });
 
 // ------------------------------------------------------------------ login & boot
@@ -1933,6 +1968,7 @@ async function forgetLocal({ keepShare = false } = {}) {
 // The login is gone (token changed, cookie removed). A share received meanwhile is not vault
 // data and is kept, so it can still be saved after signing in again.
 function signedOut() {
+  docs.disconnectEvents();
   forgetLocal({ keepShare: true });
   showLogin();
 }
@@ -1973,6 +2009,7 @@ async function boot() {
   views.refreshTaskBadge();
   if ("serviceWorker" in navigator && isSecureContext) navigator.serviceWorker.register("/sw.js").catch(() => {});
   if (session) syncDrafts();
+  if (session) docs.connectEvents();
 }
 
 applyI18n();

@@ -269,16 +269,6 @@ impl Index {
         Ok(true)
     }
 
-    /// Open thread counts per note.
-    pub fn open_comment_counts(&self) -> Result<Vec<(String, i64)>> {
-        let mut st = self.conn.prepare_cached(
-            "SELECT path, COUNT(*) FROM comments WHERE kind='comment' AND parent IS NULL AND resolved IS NULL GROUP BY path",
-        )?;
-        Ok(st
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<Result<_, _>>()?)
-    }
-
     // ------------------------------------------------------------ suggestions
 
     pub fn suggestions(&self, path: Option<&str>, pending_only: bool) -> Result<Vec<Suggestion>> {
@@ -294,8 +284,12 @@ impl Index {
         sql.push_str(" ORDER BY id DESC LIMIT 500");
         let mut st = self.conn.prepare_cached(&sql)?;
         let rows = match path {
-            Some(p) => st.query_map([p], suggestion_row)?.collect::<Result<_, _>>()?,
-            None => st.query_map([], suggestion_row)?.collect::<Result<_, _>>()?,
+            Some(p) => st
+                .query_map([p], suggestion_row)?
+                .collect::<Result<_, _>>()?,
+            None => st
+                .query_map([], suggestion_row)?
+                .collect::<Result<_, _>>()?,
         };
         Ok(rows)
     }
@@ -377,7 +371,10 @@ impl Index {
     }
 
     pub fn delete_share(&self, token: &str) -> Result<bool> {
-        Ok(self.conn.execute("DELETE FROM shares WHERE token=?1", [token])? > 0)
+        Ok(self
+            .conn
+            .execute("DELETE FROM shares WHERE token=?1", [token])?
+            > 0)
     }
 
     /// The note behind a live share link (and counts the view).
@@ -409,8 +406,11 @@ mod tests {
     fn comments_threads_and_migration() {
         let d = tempfile::tempdir().unwrap();
         let mut idx = Index::open(&d.path().join("i.db")).unwrap();
-        let a = idx.add_comment("A.md", None, "word", "a ", " b", "hi", "web").unwrap();
-        idx.add_comment("A.md", Some(a), "", "", "", "reply", "mcp:claude").unwrap();
+        let a = idx
+            .add_comment("A.md", None, "word", "a ", " b", "hi", "web")
+            .unwrap();
+        idx.add_comment("A.md", Some(a), "", "", "", "reply", "mcp:claude")
+            .unwrap();
         assert!(idx.toggle_reaction(a, "👍", "web").unwrap());
         assert_eq!(idx.comments("A.md", false).unwrap().len(), 2);
         assert_eq!(idx.comments("A.md", false).unwrap()[0].reactions.len(), 1);
@@ -423,7 +423,9 @@ mod tests {
         // Re-opening keeps the data.
         let idx = Index::open(&d.path().join("i.db")).unwrap();
         assert_eq!(idx.comments("B.md", true).unwrap().len(), 2);
-        let s = idx.add_suggestion("B.md", "mcp:x", "a", "b", "why").unwrap();
+        let s = idx
+            .add_suggestion("B.md", "mcp:x", "a", "b", "why")
+            .unwrap();
         assert!(idx.decide_suggestion(s, "accepted").unwrap());
         assert!(!idx.decide_suggestion(s, "rejected").unwrap());
         idx.add_share("tok", "B.md", None).unwrap();
