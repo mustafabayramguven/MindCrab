@@ -190,6 +190,7 @@ bearer_token_env_var = "MINDCRAB_TOKEN"
 | `list_comments` / `add_comment` / `resolve_comment` | Read and answer the user's comments, comment on exact words, resolve threads |
 | `suggest_edit` | Propose a change the user accepts or rejects in the note |
 | `write_artifact` | Save an HTML page (design, mockup, mini app) and optionally embed it in a note |
+| `writing_guide` | How to decide: where content goes, edit vs `suggest_edit` vs `add_comment`, which block fits (table, chart, callout, diagram, HTML) |
 | `formatting_guide` | Syntax for smart tables, charts, embeds, callouts and chips |
 
 With `MINDCRAB_MCP_READ_ONLY=true` (or a read-only connection) only the read tools are exposed.
