@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.0 — 2026-12-15
+
+- MCP: `writing_guide` tool — the decisions a careful editor makes in a shared document, for every AI that writes to the vault: where content goes, the smallest change that does the job, when to edit, suggest or comment (and answering the user's comment threads), which block fits (smart table, chart, callout, diagram, HTML artifact), the shape of a note and what never to do. The server instructions tell clients to read it before writing.
+
 ## 1.0.0 — 2026-12-15
 
 Docs-style editing on top of plain Markdown files.

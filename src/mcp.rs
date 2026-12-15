@@ -19,6 +19,7 @@ pub const SUPPORTED_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-2
 const INSTRUCTIONS: &str = "MindCrab is the user's personal Markdown notebook and long-term memory. \
 At the start of a conversation where past context could help, call memory_overview. \
 Search (search_notes) before writing so you update existing notes instead of creating duplicates. \
+Before writing or reorganising notes, read writing_guide once: it says how to choose between editing, suggesting and commenting and which block fits. \
 Use remember for small durable facts, append_to_note/edit_note for targeted changes, and write_note only for new notes or full rewrites (pass expected_hash). \
 Tasks: list_tasks / add_task / complete_task. Change one part of a note with edit_section; keep tracked data in smart tables (create_table / update_table); \
 leave remarks with add_comment and propose careful edits with suggest_edit; save designs and HTML pages with write_artifact. See formatting_guide for charts, chips and embeds. Structured data in frontmatter can be queried with query_notes. \
@@ -364,6 +365,9 @@ fn build_tool_defs(read_only: bool) -> Vec<Value> {
         tool("list_comments", "List comments",
             "Lists the comment threads on a note (quoted text, comments, replies, who wrote them). The user may leave comments for you to act on.",
             schema(json!({"path": path, "include_resolved": {"type": "boolean", "default": false}}), &["path"]), true, false),
+        tool("writing_guide", "Writing guide",
+            "How to decide where content goes, how big a change to make, when to edit vs suggest vs comment, and which block fits (smart table, chart, callout, diagram, HTML artifact). Read once before writing or reorganising notes.",
+            schema(json!({}), &[]), true, false),
         tool("formatting_guide", "Formatting guide",
             "Explains MindCrab's rich Markdown: smart tables with typed columns, charts, HTML designs/artifacts, embeds, callouts, toggles, date and @mention chips. Read before writing rich content.",
             schema(json!({}), &[]), true, false),
@@ -1280,6 +1284,7 @@ pub fn call_tool(app: &App, session: &Session, name: &str, a: &Value) -> Result<
             }
         }
         "formatting_guide" => out.push_str(crate::docs::FORMATTING_GUIDE),
+        "writing_guide" => out.push_str(crate::docs::WRITING_GUIDE),
         "edit_section" => {
             let p = writable(app, &v, req(a, "path")?)?;
             let w = app.edit_section(
@@ -1512,6 +1517,8 @@ mod tests {
         );
         let (t, _) = call(&app, &mut s, "formatting_guide", json!({}));
         assert!(t.contains("```chart"));
+        let (t, _) = call(&app, &mut s, "writing_guide", json!({}));
+        assert!(t.contains("suggest_edit") && t.contains("update_table"));
         // Hidden notes stay hidden from the new tools too.
         app.write_note(
             "Gizli.md",
@@ -1537,7 +1544,11 @@ mod tests {
             .iter()
             .filter_map(|t| t["name"].as_str())
             .collect();
-        assert!(names.contains(&"read_table") && !names.contains(&"update_table"));
+        assert!(
+            names.contains(&"read_table")
+                && names.contains(&"writing_guide")
+                && !names.contains(&"update_table")
+        );
     }
 
     #[test]
@@ -1561,7 +1572,7 @@ mod tests {
             json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
         )
         .unwrap();
-        assert_eq!(r["result"]["tools"].as_array().unwrap().len(), 31);
+        assert_eq!(r["result"]["tools"].as_array().unwrap().len(), 32);
         let r = handle(
             &app,
             &mut s,
