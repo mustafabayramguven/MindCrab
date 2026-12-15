@@ -233,7 +233,13 @@ impl Table {
                 .replace(',', ".")
                 .parse::<f64>()
                 .ok()
-                .and_then(|n| serde_json::Number::from_f64(n).map(Value::Number))
+                .and_then(|n| {
+                    if n.fract() == 0.0 && n.abs() < 9e15 {
+                        Some(json!(n as i64))
+                    } else {
+                        serde_json::Number::from_f64(n).map(Value::Number)
+                    }
+                })
                 .unwrap_or(if raw.trim().is_empty() {
                     Value::Null
                 } else {

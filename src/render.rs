@@ -31,6 +31,11 @@ const UI_CLASSES: &[&str] = &[
     "math-inline",
     "math-display",
     "base-view",
+    "smart-table",
+    "chart-view",
+    "html-view",
+    "url-embed",
+    "artifact-embed",
     "footnote-reference",
     "footnote-definition",
     "footnote-definition-label",
@@ -286,21 +291,46 @@ fn render_inner(src: &str, content: &str, ctx: &mut Ctx) -> String {
     let mut skip_depth: Option<usize> = None;
     let mut depth = 0usize;
     let mut link_stack: Vec<bool> = Vec::new();
-    // Collects the text of a ```base block.
-    let mut base_block: Option<String> = None;
+    // Collects the text of a ```base / ```chart / ```html / ```embed block.
+    let mut special: Option<(&'static str, String)> = None;
+    // Line of `body` in the whole note, so smart tables can be matched with the source.
+    let line_base = content[..content.len() - body.len()].matches('\n').count();
+    let smart = crate::tables::find(content);
+    let smart_at = |line: usize| {
+        smart.iter().find(|t| {
+            let header = if t.schema.as_object().is_some_and(|m| !m.is_empty()) { t.start + 1 } else { t.start };
+            header == line
+        })
+    };
 
-    for ev in Parser::new_ext(body, opts) {
-        if let Some(buf) = base_block.as_mut() {
+    for (ev, range) in Parser::new_ext(body, opts).into_offset_iter() {
+        if let Some((kind, buf)) = special.as_mut() {
             match ev {
                 Event::Text(t) => buf.push_str(&t),
                 Event::End(TagEnd::CodeBlock) => {
                     depth -= 1;
                     in_code = false;
-                    let spec = base_block.take().unwrap_or_default();
-                    events.push(Event::Html(CowStr::from(format!(
-                        "<div class=\"base-view\" data-spec=\"{}\"></div>\n",
-                        escape(&spec)
-                    ))));
+                    let kind = *kind;
+                    let spec = special.take().map(|(_, b)| b).unwrap_or_default();
+                    let html = match kind {
+                        "base" => format!("<div class=\"base-view\" data-spec=\"{}\"></div>\n", escape(&spec)),
+                        "chart" => {
+                            let table = chart_table(&spec, src, content, ctx)
+                                .map(|j| format!(" data-table=\"{}\"", escape(&j.to_string())))
+                                .unwrap_or_default();
+                            format!("<div class=\"chart-view\" data-spec=\"{}\"{table}></div>\n", escape(&spec))
+                        }
+                        "html" => format!("<div class=\"html-view\" data-html=\"{}\"></div>\n", escape(&spec)),
+                        _ => {
+                            let url = spec.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+                            if url.starts_with("https://") {
+                                format!("<div class=\"url-embed\" data-url=\"{}\"></div>\n", escape(url))
+                            } else {
+                                format!("<pre><code>{}</code></pre>\n", escape(&spec))
+                            }
+                        }
+                    };
+                    events.push(Event::Html(CowStr::from(html)));
                 }
                 _ => {}
             }
@@ -321,11 +351,29 @@ fn render_inner(src: &str, content: &str, ctx: &mut Ctx) -> String {
         }
         match ev {
             Event::Start(Tag::CodeBlock(pulldown_cmark::CodeBlockKind::Fenced(lang)))
-                if lang.trim() == "base" =>
+                if matches!(lang.trim(), "base" | "chart" | "html" | "embed") =>
             {
                 in_code = true;
                 depth += 1;
-                base_block = Some(String::new());
+                let kind = match lang.trim() {
+                    "base" => "base",
+                    "chart" => "chart",
+                    "html" => "html",
+                    _ => "embed",
+                };
+                special = Some((kind, String::new()));
+            }
+            Event::Start(t @ Tag::Table(_)) => {
+                let line = line_base + body[..range.start].matches('\n').count();
+                if let Some(st) = smart_at(line) {
+                    let at = if top { format!(" data-line=\"{}\"", st.start) } else { String::new() };
+                    events.push(Event::Html(CowStr::from(format!(
+                        "<div class=\"smart-table\"{at} data-spec=\"{}\"></div>\n",
+                        escape(&st.to_json().to_string())
+                    ))));
+                }
+                depth += 1;
+                events.push(Event::Start(t));
             }
             Event::Start(Tag::CodeBlock(k)) => {
                 in_code = true;
@@ -390,6 +438,17 @@ fn render_inner(src: &str, content: &str, ctx: &mut Ctx) -> String {
                     .map(|(_, e)| e.to_lowercase())
                     .unwrap_or_default();
                 let html = match (&resolved, IMAGE_EXT.contains(&ext.as_str())) {
+                    (Some(p), false) if ext == "html" || ext == "htm" => {
+                        let height = EMBED_HEIGHT
+                            .captures(&body[range.clone()])
+                            .map(|c| format!(" data-height=\"{}\"", &c[1]))
+                            .unwrap_or_default();
+                        format!(
+                            "<div class=\"artifact-embed\" data-src=\"/api/artifact/{}\" data-name=\"{}\"{height}></div>",
+                            url_encode(p),
+                            escape(p)
+                        )
+                    }
                     (Some(p), true) => format!(
                         "<img src=\"/api/file/{}\" alt=\"{}\" loading=\"lazy\">",
                         url_encode(p),
@@ -495,6 +554,15 @@ fn render_inner(src: &str, content: &str, ctx: &mut Ctx) -> String {
             }) => {
                 // Local image paths are served from the vault.
                 let d = dest_url.to_string();
+                if is_video_url(&d) {
+                    events.push(Event::Html(CowStr::from(format!(
+                        "<div class=\"url-embed\" data-url=\"{}\"></div>",
+                        escape(&d)
+                    ))));
+                    skip_depth = Some(depth);
+                    depth += 1;
+                    continue;
+                }
                 let dest = if !d.contains("://") && !d.starts_with("data:") {
                     match resolver.resolve(src, &note::percent_decode(&d)) {
                         Some(p) => CowStr::from(format!("/api/file/{}", url_encode(&p))),
@@ -550,6 +618,43 @@ fn render_inner(src: &str, content: &str, ctx: &mut Ctx) -> String {
     out
 }
 
+static EMBED_HEIGHT: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"\|\s*(\d{2,4})\s*\]\]").expect("re"));
+
+fn is_video_url(u: &str) -> bool {
+    let u = u.trim();
+    ["https://www.youtube.com/watch", "https://youtube.com/watch", "https://youtu.be/", "https://www.youtube.com/shorts/", "https://vimeo.com/", "https://m.youtube.com/watch"]
+        .iter()
+        .any(|p| u.starts_with(p))
+}
+
+/// The smart table a ```chart block draws from (`table: id`, `table: 1`,
+/// `table: [[Note]]#id`), as JSON.
+fn chart_table(spec: &str, src: &str, content: &str, ctx: &mut Ctx) -> Option<serde_json::Value> {
+    let val = spec
+        .lines()
+        .take_while(|l| l.trim() != "---")
+        .find_map(|l| l.trim().strip_prefix("table:"))?
+        .split(" #")
+        .next()?
+        .trim()
+        .trim_matches(['"', '\''])
+        .to_string();
+    let (text, which) = match val.strip_prefix("[[") {
+        Some(rest) => {
+            let (name, after) = rest.split_once("]]")?;
+            let p = ctx.resolver.resolve(src, name.trim())?;
+            let t = ctx.note_text(&p)?;
+            let which = after.trim().trim_start_matches('#').trim().to_string();
+            (t.to_string(), which)
+        }
+        None => (content.to_string(), val),
+    };
+    let all = crate::tables::find(&text);
+    let w = (!which.is_empty()).then_some(which.as_str());
+    crate::tables::pick(&all, w).ok().map(|t| t.to_json())
+}
+
 /// Built once: rebuilding the allow-lists on every render was measurable.
 static SANITIZER: LazyLock<ammonia::Builder<'static>> = LazyLock::new(|| {
     let mut b = ammonia::Builder::default();
@@ -565,7 +670,19 @@ static SANITIZER: LazyLock<ammonia::Builder<'static>> = LazyLock::new(|| {
             ],
         )
         .add_tag_attributes("img", ["loading"])
-        .add_tag_attributes("div", ["data-spec"])
+        .add_tag_attributes(
+            "div",
+            [
+                "data-spec",
+                "data-line",
+                "data-table",
+                "data-html",
+                "data-url",
+                "data-src",
+                "data-height",
+                "data-name",
+            ],
+        )
         .add_tags(["input"])
         .add_tag_attributes("input", ["checked", "data-task"])
         // Whatever a note's raw HTML asks for, an <input> is only ever an inert checkbox.
@@ -730,6 +847,20 @@ mod tests {
             section("# A\n## B\nx\n### C\ny\n## D\nz", "b").unwrap(),
             "x\n### C\ny"
         );
+    }
+
+    #[test]
+    fn rich_blocks() {
+        let (_d, r) = resolver();
+        let md = "---\na: 1\n---\n# T\n\n<!-- mindcrab-table {\"id\":\"v\",\"columns\":{\"N\":{\"type\":\"number\"}}} -->\n| K | N |\n|---|---|\n| a | 2 |\n\n```chart\ntype: bar\ntable: v\nx: K\ny: N\n```\n\n```html\n<b onclick=x>hi</b>\n```\n\n![](https://youtu.be/abc)\n\n```embed\nhttps://example.com/x\n```\n\n> | q |\n> |---|\n> | 1 |\n";
+        let h = render("a.md", md, &r);
+        assert!(h.contains("class=\"smart-table\" data-line=\"5\""), "{h}");
+        assert!(h.contains("class=\"chart-view\"") && h.contains("data-table="), "{h}");
+        assert!(h.contains("class=\"html-view\" data-html=\"&lt;b onclick"), "{h}");
+        assert!(h.contains("data-url=\"https://youtu.be/abc\""), "{h}");
+        assert!(h.contains("data-url=\"https://example.com/x\""), "{h}");
+        assert_eq!(h.matches("smart-table").count(), 1, "{h}");
+        assert!(!h.contains("<b onclick"), "{h}");
     }
 
     #[test]
