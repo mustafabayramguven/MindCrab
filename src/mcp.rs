@@ -426,7 +426,8 @@ fn build_tool_defs(read_only: bool) -> Vec<Value> {
                     "open": {"type": "array", "items": {"type": "string"}},
                     "refs": {"type": "array", "items": {"type": "string"}, "description": "Note paths"}
                 }},
-                "archive": {"type": "string", "description": "id of a fact to archive"}
+                "archive": {"type": "string", "description": "id of a fact to archive"},
+                "person": {"type": "string", "description": "Name of someone in the user's life the fact is about (role, relation — no health or private details)"}
             }), &["fact"]), false, false),
         tool("write_note", "Write note",
             "Creates a note or replaces its whole content. Prefer edit_note/append_to_note for changes to existing notes. Folders are created automatically.",
@@ -1149,6 +1150,7 @@ pub fn call_tool(app: &App, session: &Session, name: &str, a: &Value) -> Result<
                     .get("checkpoint")
                     .and_then(crate::memory::Checkpoint::from_json),
                 archive: s(a, "archive").map(String::from),
+                person: s(a, "person").map(String::from),
                 source: src.clone(),
             };
             // Check the note `remember` will really write to (its topic clean-up
@@ -2997,6 +2999,141 @@ mod tests {
             "{dups:?}"
         );
         assert!(took.as_secs_f32() < 10.0);
+    }
+
+    // ------------------------------------------------------------ P2
+
+    #[test]
+    fn person_notes() {
+        let (_d, app, mut s) = setup(false);
+        rem(
+            &app,
+            &mut s,
+            json!({"person":"Ayşe Yılmaz","fact":"Bölümde danışman hocası","kind":"fact"}),
+        );
+        let c = app.vault.read("Memory/People/Ayşe Yılmaz.md").unwrap();
+        assert!(
+            c.starts_with("---\nkind: person\naliases: []")
+                && c.contains("# Ayşe Yılmaz")
+                && c.contains("danışman"),
+            "{c}"
+        );
+        // Same person, other spelling: same note.
+        rem(
+            &app,
+            &mut s,
+            json!({"person":"ayşe yılmaz","fact":"Tez taslağını cuma bekliyor"}),
+        );
+        assert!(!app.vault.exists("Memory/People/ayşe yılmaz.md"));
+        // The user adds a nickname; it finds the note too.
+        let c = app.vault.read("Memory/People/Ayşe Yılmaz.md").unwrap();
+        app.write_note(
+            "Memory/People/Ayşe Yılmaz.md",
+            &c.replace("aliases: []", "aliases: [Ayşe hoca]"),
+            None,
+            "web",
+        )
+        .unwrap();
+        rem(
+            &app,
+            &mut s,
+            json!({"person":"Ayşe hoca","fact":"Ofisi B blokta"}),
+        );
+        let c = app.vault.read("Memory/People/Ayşe Yılmaz.md").unwrap();
+        assert_eq!(c.matches(" — _").count(), 3, "{c}");
+        let t = ov(&app, &mut s, json!({"query":"hoca ofisi nerede"}));
+        assert!(t.contains("B blokta"), "{t}");
+        // A guess about someone waits for the user, and lands in their note when approved.
+        let q = rem(
+            &app,
+            &mut s,
+            json!({"person":"Ayşe Yılmaz","fact":"Muhtemelen tez jürisinde olacak","kind":"inference"}),
+        );
+        assert_eq!(q["queued"], true);
+        let p = app.pending_facts().unwrap().pop().unwrap();
+        assert_eq!(p.meta["person"], "Ayşe Yılmaz");
+        app.approve_fact(p.id, None, None, false).unwrap();
+        assert!(
+            app.vault
+                .read("Memory/People/Ayşe Yılmaz.md")
+                .unwrap()
+                .contains("jürisinde")
+        );
+    }
+
+    #[test]
+    fn synonym_note_widens_queries() {
+        let (_d, app, mut s) = setup(false);
+        rem(
+            &app,
+            &mut s,
+            json!({"topic":"MindCrab","fact":"Kimlik doğrulama bağlantı tokenı ile yapılıyor"}),
+        );
+        assert_eq!(
+            ov(&app, &mut s, json!({"query":"auth nasıl"})),
+            "No memory matches."
+        );
+        app.write_note(
+            "Synonyms.md",
+            "# Synonyms\n\n- auth = kimlik doğrulama = login\n",
+            None,
+            "web",
+        )
+        .unwrap();
+        let t = ov(&app, &mut s, json!({"query":"auth nasıl"}));
+        assert!(t.contains("tokenı"), "{t}");
+        // A hidden dictionary is not used.
+        app.write_note(
+            "Synonyms.md",
+            "---\nai: false\n---\n- auth = kimlik doğrulama\n",
+            None,
+            "web",
+        )
+        .unwrap();
+        assert_eq!(
+            ov(&app, &mut s, json!({"query":"auth nasıl"})),
+            "No memory matches."
+        );
+        assert_eq!(
+            crate::memory::parse_synonyms("- araba = otomobil\n- tek\n* ev = konut = hane\n").len(),
+            2
+        );
+    }
+
+    #[test]
+    fn often_shown_never_confirmed_is_reviewed() {
+        let (_d, app, mut s) = setup(false);
+        let when = (chrono::Local::now() - chrono::Duration::days(60)).format("%Y-%m-%d");
+        app.write_note(
+            "Memory/Eski.md",
+            &format!("# Eski\n\n- Hep gösterilen bilgi — _{when}, web_ ^maaaaaa\n"),
+            None,
+            "web",
+        )
+        .unwrap();
+        for _ in 0..9 {
+            ov(&app, &mut s, json!({"topic":"Eski"}));
+        }
+        assert!(
+            !app.memory_stale(None, 50)
+                .unwrap()
+                .iter()
+                .any(|x| x["id"] == "maaaaaa")
+        );
+        ov(&app, &mut s, json!({"topic":"Eski"}));
+        let st = app.memory_stale(None, 50).unwrap();
+        let f = st.iter().find(|x| x["id"] == "maaaaaa").expect("listed");
+        assert_eq!(f["reason"], "shown 10 times, never confirmed");
+        // Confirming it ends that.
+        app.confirm_record("maaaaaa", "web").unwrap();
+        assert!(
+            !app.memory_stale(None, 50)
+                .unwrap()
+                .iter()
+                .any(|x| x["id"] == "maaaaaa")
+        );
+        // Counts survive a rebuild of the derived rows.
+        assert_eq!(app.idx().memory_usage().unwrap()["maaaaaa"], 10);
     }
 
     fn perf(

@@ -848,7 +848,13 @@ impl Index {
                 private INTEGER NOT NULL,
                 seq INTEGER NOT NULL
             );
-            CREATE INDEX IF NOT EXISTS memory_gone_seq ON memory_gone(seq);",
+            CREATE INDEX IF NOT EXISTS memory_gone_seq ON memory_gone(seq);
+            -- How often a fact was shown (not derived from the notes: survives rebuilds).
+            CREATE TABLE IF NOT EXISTS memory_usage(
+                id TEXT PRIMARY KEY,
+                served INTEGER NOT NULL,
+                last_served INTEGER NOT NULL
+            );",
         )?;
         Ok(())
     }
@@ -953,6 +959,58 @@ impl Index {
         ))
     }
 
+    /// Counts one showing of each id.
+    pub fn memory_served(&self, ids: &[&str]) -> anyhow::Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let now = crate::index::now_ms();
+        let mut st = self.conn.prepare_cached(
+            "INSERT INTO memory_usage(id,served,last_served) VALUES(?1,1,?2)
+             ON CONFLICT(id) DO UPDATE SET served=served+1, last_served=?2",
+        )?;
+        for id in ids {
+            st.execute(params![id, now])?;
+        }
+        Ok(())
+    }
+
+    /// id → times shown.
+    pub fn memory_usage(&self) -> anyhow::Result<HashMap<String, i64>> {
+        let mut st = self
+            .conn
+            .prepare_cached("SELECT id, served FROM memory_usage")?;
+        Ok(st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?)
+    }
+
+    /// `aliases` of memory notes (person notes): path → names.
+    pub fn memory_aliases(&self) -> anyhow::Result<HashMap<String, Vec<String>>> {
+        let mut st = self.conn.prepare_cached(
+            "SELECT path, frontmatter FROM notes
+             WHERE substr(path,1,length(?1))=?1 AND frontmatter LIKE '%aliases%'",
+        )?;
+        let rows: Vec<(String, String)> = st
+            .query_map([&self.memory_prefix], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(p, fm)| {
+                let v: Value = serde_json::from_str(&fm).ok()?;
+                let a: Vec<String> = match v.get("aliases")? {
+                    Value::Array(a) => a
+                        .iter()
+                        .filter_map(|x| x.as_str().map(String::from))
+                        .collect(),
+                    Value::String(s) => vec![s.clone()],
+                    _ => return None,
+                };
+                (!a.is_empty()).then_some((p, a))
+            })
+            .collect())
+    }
+
     /// True when a record id is in use anywhere (new ids must be unique).
     pub fn memory_id_used(&self, id: &str) -> anyhow::Result<bool> {
         Ok(self
@@ -1051,6 +1109,8 @@ pub struct MemInput {
     pub checkpoint: Option<Checkpoint>,
     /// Id of a fact to move under History (the fact is the reason).
     pub archive: Option<String>,
+    /// A person in the user's life: the fact goes to `Memory/People/<name>.md`.
+    pub person: Option<String>,
     pub source: String,
 }
 
@@ -1280,7 +1340,51 @@ impl App {
 
     /// The note `remember_record` writes to (for permission checks).
     pub fn memory_target_path(&self, input: &MemInput) -> String {
-        self.resolve_topic_path(Self::record_topic(input).as_deref())
+        match input
+            .person
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+        {
+            Some(p) => self.resolve_person_path(p),
+            None => self.resolve_topic_path(Self::record_topic(input).as_deref()),
+        }
+    }
+
+    /// `Memory/People/<name>.md`, reusing an existing person note whose name or
+    /// one of whose `aliases` matches (ignoring case and accents).
+    pub fn resolve_person_path(&self, name: &str) -> String {
+        let clean: String = name
+            .trim()
+            .chars()
+            .map(|c| {
+                if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                    '-'
+                } else {
+                    c
+                }
+            })
+            .collect();
+        let dir = format!("{}/People", self.settings.memory_dir);
+        let path = format!("{dir}/{}.md", clean.trim_start_matches('.'));
+        if self.vault.exists(&path) {
+            return path;
+        }
+        let want = fold(name);
+        let aliases = self.idx().memory_aliases().unwrap_or_default();
+        let found = self
+            .idx()
+            .list(Some(&dir), false, 10_000)
+            .ok()
+            .and_then(|notes| {
+                notes.into_iter().map(|m| m.path).find(|p| {
+                    fold(topic_stem(p)) == want
+                        || aliases
+                            .get(p)
+                            .is_some_and(|a| a.iter().any(|x| fold(x) == want))
+                })
+            });
+        found.unwrap_or(path)
     }
 
     /// Rewrites one record line of `path` (found by id and its indexed text).
@@ -1419,13 +1523,19 @@ impl App {
                 "a checkpoint needs a project (or topic)".into(),
             ));
         }
-        let path = self.resolve_topic_path(topic.as_deref());
+        let person = input
+            .person
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty());
+        let path = self.memory_target_path(input);
         let visible = |p: &str| view.is_none_or(|v| v.can_read(p));
         let fp = fingerprint(&c.text);
         let queue = |reason: &'static str, similar: Option<String>| -> AResult<MemOutcome> {
             let meta = json!({
                 "kind": c.kind, "key": c.key, "project": c.project, "until": c.until,
                 "supersedes": c.supersedes, "reason": reason, "similar": similar,
+                "person": person,
             });
             // The same fact already waiting: don't queue it twice.
             for p in self.idx().pending()? {
@@ -1564,8 +1674,17 @@ impl App {
         let content = if self.vault.exists(&path) {
             self.vault.read(&path)?
         } else {
-            let title = topic.as_deref().unwrap_or("Inbox");
-            format!("---\ntags: [memory]\n---\n# {title}\n\n")
+            match person {
+                // Who they are to the user; facts the user said go in as lines,
+                // the AI's guesses wait in Review (kind inference).
+                Some(p) => format!(
+                    "---\nkind: person\naliases: []\ntags: [memory, person]\n---\n# {p}\n\n"
+                ),
+                None => {
+                    let title = topic.as_deref().unwrap_or("Inbox");
+                    format!("---\ntags: [memory]\n---\n# {title}\n\n")
+                }
+            }
         };
         let mut new = content.clone();
         if let Some(t) = &target {
@@ -1974,7 +2093,17 @@ impl App {
         }
 
         // Full read.
-        let qstems = f.query.as_deref().map(stems).filter(|q| !q.is_empty());
+        let groups = self.synonym_groups(v);
+        let qstems = f
+            .query
+            .as_deref()
+            .map(|q| with_synonyms(stems(q), &groups, true))
+            .filter(|q| !q.is_empty());
+        let aliases = if qstems.is_some() {
+            self.idx().memory_aliases()?
+        } else {
+            HashMap::new()
+        };
         // The project's latest checkpoint opens a scoped read without a query:
         // it is where the last session stopped.
         let pinned = (scoped && qstems.is_none())
@@ -1999,6 +2128,10 @@ impl App {
                             words.extend(stems(p));
                         }
                         words.extend(stems(topic_stem(&r.path)));
+                        for a in aliases.get(&r.path).into_iter().flatten() {
+                            words.extend(stems(a));
+                        }
+                        let words = with_synonyms(words, &groups, false);
                         let m = q.iter().filter(|w| words.contains(*w)).count() as f32;
                         if m == 0.0 {
                             return None; // important but unrelated: stays out
@@ -2048,6 +2181,12 @@ impl App {
         let head = header.as_ref().map(|h| format!("rev {h}"));
         let used = head.as_deref().map(est_tokens).unwrap_or(0) + 6;
         let (picked, skipped) = pack(lines, f.budget, f.limit, used);
+        // What was shown, for "often shown, never confirmed" in review.
+        let shown: Vec<&str> = picked
+            .iter()
+            .filter_map(|l| l.strip_prefix('^')?.split(' ').next())
+            .collect();
+        self.idx().memory_served(&shown)?;
         let mut s = String::new();
         if let Some(h) = head {
             s.push_str(&h);
@@ -2059,6 +2198,49 @@ impl App {
         }
         Ok(s)
     }
+}
+
+/// A fact shown this many times without ever being confirmed is listed in review.
+const OFTEN_SHOWN: i64 = 10;
+
+/// Names of the synonym note at the vault root.
+const SYNONYM_NOTES: &[&str] = &["Synonyms.md", "Sözlük.md", "Sozluk.md"];
+
+/// Adds a group token (`§<n>`) for every synonym group one of whose phrases is
+/// fully present. For a query (`replace`), the phrase's own words are replaced
+/// by the group token, so "kimlik doğrulama" and "auth" count as one term.
+fn with_synonyms(
+    mut words: HashSet<String>,
+    groups: &[Vec<HashSet<String>>],
+    replace: bool,
+) -> HashSet<String> {
+    for (i, g) in groups.iter().enumerate() {
+        if let Some(ph) = g.iter().find(|ph| !ph.is_empty() && ph.is_subset(&words)) {
+            if replace {
+                let ph = ph.clone();
+                words.retain(|w| !ph.contains(w));
+            }
+            words.insert(format!("§{i}"));
+        }
+    }
+    words
+}
+
+/// Parses `- auth = kimlik doğrulama = login` lines into groups of phrase stems.
+pub fn parse_synonyms(content: &str) -> Vec<Vec<HashSet<String>>> {
+    content
+        .lines()
+        .filter_map(|l| {
+            let l = l.trim_start();
+            let body = l.strip_prefix("- ").or_else(|| l.strip_prefix("* "))?;
+            let g: Vec<HashSet<String>> = body
+                .split('=')
+                .map(stems)
+                .filter(|s| !s.is_empty())
+                .collect();
+            (g.len() >= 2).then_some(g)
+        })
+        .collect()
 }
 
 /// Why an active record may no longer hold (None: it is fine).
@@ -2081,18 +2263,37 @@ fn stale_reason(r: &Row, today: &str) -> Option<&'static str> {
 }
 
 impl App {
+    /// Synonym groups from `Synonyms.md` / `Sözlük.md` at the vault root (when
+    /// this connection may read it).
+    fn synonym_groups(&self, v: &AiView) -> Vec<Vec<HashSet<String>>> {
+        SYNONYM_NOTES
+            .iter()
+            .filter(|n| v.can_read(n))
+            .find_map(|n| self.vault.read(n).ok())
+            .map(|c| parse_synonyms(&c))
+            .unwrap_or_default()
+    }
+
     /// Active facts that may be out of date: expired, old temporary notes,
     /// checkpoints and unfinished work, and facts unconfirmed for a year.
     /// Rules, corrections, preferences and goals never go stale by age.
     pub fn memory_stale(&self, view: Option<&AiView>, limit: usize) -> AResult<Vec<Value>> {
         let t = today();
+        let served = self.idx().memory_usage()?;
         let mut out: Vec<(String, Value)> = self
             .idx()
             .memory_rows()?
             .into_iter()
             .filter(|r| r.status == "active" && view.is_none_or(|v| v.can_read(&r.path)))
             .filter_map(|r| {
-                let why = stale_reason(&r, &t)?;
+                let why = stale_reason(&r, &t).map(String::from).or_else(|| {
+                    // Shown again and again but never confirmed or rewritten: worth a look.
+                    let n = *served.get(&r.id)?;
+                    (n >= OFTEN_SHOWN
+                        && r.confirmed.is_none()
+                        && age_days(r.date.as_deref()) > 30.0)
+                        .then(|| format!("shown {n} times, never confirmed"))
+                })?;
                 let when = r.confirmed.clone().or(r.date.clone()).unwrap_or_default();
                 Some((
                     when,

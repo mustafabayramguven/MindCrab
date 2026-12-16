@@ -5,6 +5,7 @@ mod docs;
 mod embed;
 mod export;
 mod features;
+mod hook;
 mod index;
 mod mcp;
 mod memory;
@@ -176,6 +177,31 @@ enum Cmd {
     Reindex,
     /// Print the web and MCP tokens.
     Token,
+    /// Run a client lifecycle hook (reads the hook JSON on stdin): session-start
+    /// or prompt. Never fails the client.
+    Hook {
+        event: String,
+        /// Server to ask (e.g. https://notes.example.com); without it the vault is opened locally.
+        #[arg(long, env = "MINDCRAB_URL")]
+        url: Option<String>,
+        /// MCP token for --url (a connection token keeps its folders and profile).
+        #[arg(long, env = "MINDCRAB_HOOK_TOKEN", hide_env_values = true)]
+        hook_token: Option<String>,
+        /// Project name; default: the folder name of the client's working directory.
+        #[arg(long, env = "MINDCRAB_PROJECT")]
+        project: Option<String>,
+        /// Token budget of the session-start text.
+        #[arg(long, env = "MINDCRAB_HOOK_BUDGET", default_value_t = 150)]
+        budget: usize,
+        /// Print plain text instead of hookSpecificOutput JSON.
+        #[arg(long)]
+        plain: bool,
+    },
+    /// Print hook settings for a client: claude (settings.json) or codex (hooks.json).
+    HookConfig {
+        #[arg(default_value = "claude")]
+        client: String,
+    },
 }
 
 fn main() -> Result<()> {
@@ -216,6 +242,72 @@ fn main() -> Result<()> {
         }
         _ => None,
     };
+    if let Some(Cmd::HookConfig { client }) = &cli.cmd {
+        let exe = std::env::current_exe()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| "mindcrab".into());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&hook::config(client, &exe))?
+        );
+        return Ok(());
+    }
+    if let Some(Cmd::Hook {
+        event,
+        url,
+        hook_token,
+        project,
+        budget,
+        plain,
+    }) = &cli.cmd
+    {
+        let mut input = String::new();
+        let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut input);
+        let opts = hook::Opts {
+            project: project.clone(),
+            budget: (*budget).clamp(30, 1000),
+            plain: *plain,
+        };
+        let token = hook_token.clone().or_else(|| cli.mcp_token.clone());
+        let out = match url.as_deref().filter(|u| !u.trim().is_empty()) {
+            Some(u) => {
+                let Some(token) = token.filter(|t| !t.trim().is_empty()) else {
+                    eprintln!("mindcrab hook: set MINDCRAB_HOOK_TOKEN for MINDCRAB_URL");
+                    return Ok(());
+                };
+                let b = hook::Backend::Remote {
+                    url: u.to_string(),
+                    token,
+                };
+                hook::run(event, &input, &b, &opts)
+            }
+            None => {
+                // A hook must never break the client: any error means no output.
+                let app = match App::open(&cli.vault, cli.data.clone(), settings) {
+                    Ok(a) => a,
+                    Err(e) => {
+                        eprintln!("mindcrab hook: {e:#}");
+                        return Ok(());
+                    }
+                };
+                if let Err(e) = app.full_sync() {
+                    eprintln!("mindcrab hook: {e:#}");
+                }
+                let profile = cli
+                    .memory_profile
+                    .as_deref()
+                    .and_then(scope::Profile::parse)
+                    .unwrap_or_else(|| {
+                        scope::Profile::from_flags(cli.review_remember, cli.auto_capture)
+                    });
+                hook::run(event, &input, &hook::Backend::Local(&app, profile), &opts)
+            }
+        };
+        if let Some(o) = out {
+            println!("{o}");
+        }
+        return Ok(());
+    }
     if matches!(cli.cmd, Some(Cmd::Reindex)) {
         // Re-reads every file; revisions are kept.
         let app = App::open(&cli.vault, cli.data.clone(), settings)?.with_embedder(embedder);
@@ -299,7 +391,7 @@ fn main() -> Result<()> {
                     Ok(())
                 })
         }
-        Cmd::Reindex => unreachable!(),
+        Cmd::Reindex | Cmd::Hook { .. } | Cmd::HookConfig { .. } => unreachable!(),
     }
 }
 

@@ -364,6 +364,7 @@ impl App {
             } else {
                 m("supersedes")
             },
+            person: m("person"),
             source: f.source.clone(),
             ..Default::default()
         };

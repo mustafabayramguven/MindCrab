@@ -166,6 +166,22 @@ bearer_token_env_var = "MINDCRAB_TOKEN"
 { "mcpServers": { "mindcrab": { "command": "mindcrab", "args": ["mcp"], "env": { "MINDCRAB_VAULT": "/home/me/Notes" } } } }
 ```
 
+### Lifecycle hooks (Claude Code, Codex)
+
+Clients that run commands on session events can get the memory index without the assistant asking for it:
+
+- **`mindcrab hook session-start`** adds the tiny index plus the current project's latest checkpoint (about 100 estimated tokens; `MINDCRAB_HOOK_BUDGET`, default 150) once per session, and again after the client compacts its context (with a note that earlier reads are gone). The project is the folder name of the working directory, or `MINDCRAB_PROJECT`.
+- **`mindcrab hook prompt`** prints nothing for ordinary messages. Only when a short message looks like a correction or a lasting preference ("hayır, öyle değil", "bundan sonra…", "from now on…", "I told you…") does it add one line asking the assistant to keep it with `remember` (or to ask first).
+- Nothing is saved by a hook, no message gets memory injected, and a hook never breaks the client: on any error it prints nothing and exits 0.
+- With `MINDCRAB_URL` + `MINDCRAB_HOOK_TOKEN` (use a connection token: its folders, privacy rules and profile apply) the hook asks your server; without them it opens the local vault (`MINDCRAB_VAULT`).
+
+Print the settings to paste — Claude Code `~/.claude/settings.json` (or a project's `.claude/settings.json`), Codex `.codex/hooks.json`:
+
+```sh
+mindcrab hook-config claude   # includes an "env" block for MINDCRAB_URL / MINDCRAB_HOOK_TOKEN
+mindcrab hook-config codex    # set the two variables in the shell that starts Codex
+```
+
 ### Tools
 
 | Tool | What it does |
@@ -181,7 +197,7 @@ bearer_token_env_var = "MINDCRAB_TOKEN"
 | `list_tasks` | Open/done tasks with due dates, filters |
 | `memory_review` | Possible repeats and facts that may be out of date (with ids) |
 | `daily_note` | Read or append to a day's, week's or month's journal note |
-| `remember` | Save one durable fact to `Memory/<topic>.md` (`kind`, `key`, `project`, `supersedes`, `until`); `checkpoint` for a project status; `archive` to retire a fact |
+| `remember` | Save one durable fact to `Memory/<topic>.md` (`kind`, `key`, `project`, `supersedes`, `until`); `checkpoint` for a project status; `archive` to retire a fact; `person` for someone in the user's life |
 | `write_note` | Create / replace (with `expected_hash`) |
 | `edit_note` | Replace one exact snippet |
 | `append_to_note` | Append to the end or under a heading |
@@ -249,6 +265,9 @@ Each fact is one Markdown bullet — readable and editable in Obsidian, nothing 
 - **Checkpoints:** `remember` with `checkpoint: {done, next, open, refs}` and a `project` writes one line (`done: …; next: …; open: …; see [[note]]`, at most ~160 tokens). Each project keeps one live checkpoint — a new one replaces the previous (kept in History), the same one twice is ignored. A `project` / `topic` read without a query starts with it. Assistants in the Smart and Autonomous profiles are told to save one only after a milestone, a decision or unfinished work — never a summary of every chat.
 - **Confirm, archive, stale:** remembering a fact that is already there (also in other words — same numbers, ≥ 85 % of the words) stamps `confirmed=<today>` instead of adding it again. `remember {archive: id, fact: reason}` moves a fact under History as `archived: reason`. `memory_review` lists *possible repeats* (compared through shared words, not all pairs) and facts that *may be out of date*: expired, `temp` older than 30 days, checkpoints older than 60, `wip` not confirmed for 90, other facts not confirmed for a year. Rules, corrections, preferences and goals never go stale by age.
 - **Provenance:** `memory_overview {id: "m7f3a2c"}` returns that fact's note, kind, status, writer, date, last confirmation, key, project, archive reason and its replacement chain in both directions.
+- **People:** `remember {person: "Ayşe Yılmaz", fact: …}` keeps facts about someone in the user's life in `Memory/People/<name>.md` (`kind: person`, `aliases: [Ayşe hoca]`). Another spelling or an alias finds the same note, and queries match names and aliases. Guesses about a person wait in Review; the tool tells assistants not to store health or private details.
+- **Synonyms:** a `Synonyms.md` (or `Sözlük.md`) note at the vault root with lines like `- auth = kimlik doğrulama = login` makes memory queries treat those words as one — useful without semantic search. A dictionary hidden from AI is not used.
+- **Often shown, never confirmed:** every fact a read returns is counted; one shown 10+ times, older than 30 days and never confirmed is listed in Review next to the stale ones. (*Archive* = wrong/outdated, *Still true* = confirmed.)
 - **Token budget:** sizes are estimated locally (~3.5 ASCII / ~1.5 other characters per token, on the high side); a long fact is cut at a sentence or word boundary.
 - **`since`:** every read in a topic/project returns `rev`; passing it back returns only added, replaced or removed facts. A cursor is tied to the connection's permissions and to that topic/project, so a permission change or a different scope falls back to a full read.
 - The `Memory/` notes stay the source of truth: the index (`memory` table) is rebuilt from them on reindex, and an existing vault is picked up on the first start after an upgrade — old lines are not rewritten.
@@ -346,6 +365,9 @@ All options are flags or environment variables.
 | `MINDCRAB_AUTO_CAPTURE` | `false` | Same as profile `smart` |
 | `MINDCRAB_MEMORY_BUDGET` | `400` | Token budget of a `memory_overview` read (estimated locally) |
 | `MINDCRAB_MEMORY_LIMIT` | `5` | Facts returned by a `memory_overview` read |
+| `MINDCRAB_URL` / `MINDCRAB_HOOK_TOKEN` | – | Server and token a `mindcrab hook` asks (without them: local vault) |
+| `MINDCRAB_PROJECT` | folder name | Project for `mindcrab hook session-start` |
+| `MINDCRAB_HOOK_BUDGET` | `150` | Token budget of the session-start hook text |
 | `MINDCRAB_COOKIE_SECURE` | `false` | `Secure` cookie (use with HTTPS) |
 | `MINDCRAB_DAILY_DIR` | `Journal` | Daily notes folder |
 | `MINDCRAB_MEMORY_DIR` | `Memory` | Folder for `remember` |
@@ -360,7 +382,7 @@ All options are flags or environment variables.
 | `MINDCRAB_NO_SEED` | `false` | Don't create starter notes in an empty vault |
 | `RUST_LOG` | `mindcrab=info` | Log level |
 
-Commands: `mindcrab serve` (default) · `mindcrab mcp` (stdio) · `mindcrab reindex` · `mindcrab token`.
+Commands: `mindcrab serve` (default) · `mindcrab mcp` (stdio) · `mindcrab reindex` · `mindcrab token` · `mindcrab hook session-start|prompt` · `mindcrab hook-config claude|codex`.
 
 Boolean variables accept `1/0`, `true/false`, `yes/no`, `on/off`.
 
@@ -400,6 +422,8 @@ MindCrab, Rust ile yazılmış, kendi sunucunda çalışan Obsidian benzeri bir 
 6. Asistanlar sohbet başında `memory_overview` ile küçük bir dizin alır (beş konuda yaklaşık 35 token), sonra yalnızca o konuya/projeye ait en ilgili bilgileri ister. Küçük bilgileri `Memory/<Konu>.md` içine tür (kural, karar, düzeltme, tercih…) ve isteğe bağlı anahtarla tek satır olarak kaydeder; aynı anahtarın yeni değeri eskisini silmez, `## History` altına taşır. Yaptıkları her değişiklik notun **Geçmiş** sekmesinde görünür ve geri alınabilir.
 7. **Bağlantılar** bölümünde her asistana bir **hafıza profili** seç: *Manuel* (varsayılan, yalnızca istediğini kaydeder), *Her şey onayımla*, *Akıllı* (kurallarını, kararlarını, düzeltmelerini ve yarım işleri kendisi kaydeder; arşivleme onayını bekler) ya da *Otonom*. Tahminler ve çelişebilecek bilgiler her zaman **Onay ve temizlik** sayfasında seni bekler; orada eskimiş olabilecek bilgileri arşivleyebilir ya da "hâlâ doğru" diyebilirsin.
 8. Asistan önemli bir aşama bittiğinde ya da iş yarım kaldığında proje için tek satırlık bir **checkpoint** bırakır (yapılan, sıradaki, açık kalanlar). Yeni oturumda projeyi okuyunca ilk bu gelir.
+9. **Claude Code / Codex hook'ları:** `mindcrab hook-config claude` çıktısını ayarlara yapıştır, `MINDCRAB_URL` ve bir bağlantı tokenını (`MINDCRAB_HOOK_TOKEN`) ver. Oturum başında küçük dizin ve projenin son checkpoint'i (~100 token) kendiliğinden gelir; "hayır, bundan sonra…" gibi bir düzeltme yazınca asistana kaydetmesi hatırlatılır. Sıradan mesajlara hiçbir şey eklenmez.
+10. Kişiler `Memory/People/<Ad>.md` notlarında tutulur (takma adlar `aliases` ile); kasanın kökündeki `Sözlük.md` (`- auth = kimlik doğrulama`) hafıza aramasında eşanlamlıları birleştirir.
 
 **1.0 ile gelenler:** yazarken biçimlenen editör (`/` menüsü), durum çipli akıllı tablolar, tablodan grafik, notun içinde canlı görünen HTML tasarımlar (Claude Design çıktıları gibi), yorumlar ve öneriler (yapay zekâ da yorum/öneri bırakabilir), not ikonu ve kapak, sekmeler, salt okunur paylaşım linki, Word/PDF/HTML dışa aktarma ve yapay zekâ bir notu değiştirince anında güncellenen sayfa. Eski MCP bağlantıları aynen çalışır.
 
