@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+A calendar that works like a calendar. Tasks stay plain Markdown lines (spec: `docs/calendar-tasks.md`, shared with the Android app).
+
+- **Times:** `- [ ] 09:00 - 10:30 Meeting 📅 2026-12-18` is an event from 9:00 to 10:30 (also `9:00-10:30`, `18.00`, en/em dashes); without a leading time the first time in the text is the start (`Cuma 18 Ara, 18.00: Deadlift`). Dates (`18.12.2026`), versions (`v1.25`) and sets (`3×10`) are never times. Task text no longer includes the leading time.
+- **Subtasks** by indentation (tabs count as 4 spaces; a heading or paragraph ends the list). Big tasks show progress (`3/5`); a subtask without its own date belongs to its parent's day.
+- **Web calendar:** Day, Week, Month and Schedule (next 30 days, with overdue items) views, remembered per device; narrow screens start in Day. Week/Day have an all-day row, a 24-hour grid, side-by-side overlapping events and a red “now” line. Click an empty slot (or drag across it) or press **c** to add an event; click an event to edit its title, date, all-day/time, priority and done state, open its note, tick or add subtasks, or delete it (optionally with its subtasks). Drag events to another day or time, drag the bottom edge to change the end (long press on touch screens); drop on the all-day row to remove the time. Shortcuts: **t** today, **d / w / m / a** views, **← / →**. Done items are struck through, overdue ones marked red, colours follow the note (daily notes use the theme colour).
+- **API:** `GET /api/tasks?from=&to=` (inclusive, by the task's day) and every row has `time`, `end`, `parent` and `date`. `POST /api/tasks` takes `start`, `end`, `priority` and `parent: {path, line, raw}` (a subtask after the parent's last descendant); dated tasks without a note go under “Tasks” in **that day's** daily note. New: `POST /api/tasks/edit` (`text`, `due`, `start`, `end`, `priority`, `done`; `""` removes a field) and `POST /api/tasks/delete` (`subtree`). Both check `raw` (409 when the line changed) and keep the other markers and the indentation; bad dates/times are a 400.
+- MCP `list_tasks` shows the time range.
+- Index: tasks gain `start_time`, `end_time`, `parent` (schema 6 — the vault is re-read once on start).
+
 ## 1.4.0 — 2026-12-16
 
 Hooks for clients that have them, and a few things borrowed from avenoxbeyin.

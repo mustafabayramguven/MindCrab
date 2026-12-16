@@ -8,7 +8,7 @@ const DATA_MAX = 4000;
 const FILE_MAX = 200;
 const ASSETS = [
   "/", "/app.js", "/app.css", "/icons.js", "/graph.js", "/i18n.js", "/views.js", "/canvas.js", "/icon.svg", "/manifest.webmanifest",
-  "/editor.js", "/blocks.js", "/docs.js", "/vendor/cm.js",
+  "/editor.js", "/blocks.js", "/docs.js", "/calendar.js", "/vendor/cm.js",
   "/fonts/roboto-flex-latin.woff2", "/fonts/roboto-flex-latin-ext.woff2",
 ];
 // GET endpoints whose last response is kept for offline use. /api/session is deliberately not

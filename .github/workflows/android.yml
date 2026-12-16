@@ -1,0 +1,134 @@
+name: Android
+
+on:
+  push:
+    branches: ["**"]
+    paths: ["android/**", ".github/workflows/android.yml"]
+  pull_request:
+    paths: ["android/**", ".github/workflows/android.yml"]
+  workflow_dispatch:
+  # Tags (v*) build it from ci.yml, which attaches the APK to the release.
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: aarch64-linux-android, x86_64-linux-android
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: android/core
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Rust core tests
+        working-directory: android/core
+        run: |
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+
+      - name: Build Rust core for Android
+        working-directory: android/core
+        run: |
+          cargo install cargo-ndk --locked
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          cargo ndk -t arm64-v8a -t x86_64 -o ../app/src/main/jniLibs build --release
+
+      - name: Generate Kotlin bindings
+        working-directory: android/core
+        run: |
+          cargo build
+          cargo run --features bindgen --bin uniffi-bindgen -- generate \
+            --library target/debug/libmindcrab_core.so --language kotlin \
+            --out-dir ../app/src/main/java --no-format
+
+      - name: Signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            {
+              echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/release.jks"
+              echo "ANDROID_KEYSTORE_PASSWORD=$KS_PASS"
+              echo "ANDROID_KEY_ALIAS=$KEY_ALIAS"
+              echo "ANDROID_KEY_PASSWORD=$KEY_PASS"
+            } >> "$GITHUB_ENV"
+          else
+            echo "::notice::No ANDROID_KEYSTORE_BASE64 secret: the APK is signed with a throwaway key, so it won't install over an earlier build."
+            keytool -genkeypair -keystore "$RUNNER_TEMP/release.jks" -storepass throwaway -keypass throwaway \
+              -alias mindcrab -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=MindCrab CI"
+            {
+              echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/release.jks"
+              echo "ANDROID_KEYSTORE_PASSWORD=throwaway"
+              echo "ANDROID_KEY_ALIAS=mindcrab"
+              echo "ANDROID_KEY_PASSWORD=throwaway"
+            } >> "$GITHUB_ENV"
+          fi
+
+      - name: Build APK
+        env:
+          MINDCRAB_VERSION_CODE: ${{ github.run_number }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            export MINDCRAB_VERSION="$GITHUB_REF_NAME"
+          fi
+          gradle -p android assembleRelease --continue
+          mkdir -p dist
+          cp android/app/build/outputs/apk/release/app-release.apk "dist/mindcrab-android-${MINDCRAB_VERSION:-dev}.apk"
+          ls -la dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mindcrab-android
+          path: dist/*.apk
+          if-no-files-found: error
+
+  # Every green build pushed to main or the Android branch replaces the APK in the
+  # "android-latest" pre-release, so there is always one fixed download link.
+  prerelease:
+    needs: apk
+    if: >-
+      github.event_name == 'push' &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/claude/project-thread-qvoh94')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: android-latest
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mindcrab-android
+          path: dist
+      - name: Publish android-latest pre-release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          mv dist/*.apk dist/mindcrab-android.apk
+          (cd dist && sha256sum mindcrab-android.apk > SHA256SUMS)
+          gh release delete android-latest --yes --cleanup-tag || true
+          gh release create android-latest dist/mindcrab-android.apk dist/SHA256SUMS \
+            --prerelease --latest=false --target "$GITHUB_SHA" \
+            --title "MindCrab Android (test)" \
+            --notes "Test build from ${GITHUB_REF_NAME} at ${GITHUB_SHA::7}, replaced on every green build. Full releases come from v* tags."

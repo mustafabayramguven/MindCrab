@@ -3,3 +3,6 @@
 /dev-vault
 **/*.rs.bk
 .DS_Store
+/android/core/target
+/android/.gradle
+/android/app/build

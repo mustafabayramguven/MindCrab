@@ -607,7 +607,15 @@ fn visible_revision(app: &App, v: &AiView, id: i64) -> AResult<(String, String)>
 }
 
 fn task_line(t: &crate::store::TaskRow) -> String {
-    let mut s = format!("- [{}] {}", if t.done { "x" } else { " " }, t.text);
+    let mut s = format!("- [{}] ", if t.done { "x" } else { " " });
+    if let Some(start) = &t.time {
+        s.push_str(start);
+        if let Some(e) = &t.end {
+            let _ = write!(s, " - {e}");
+        }
+        s.push(' ');
+    }
+    s.push_str(&t.text);
     if let Some(d) = &t.due {
         let _ = write!(s, " 📅 {d}");
     }
@@ -1002,6 +1010,7 @@ pub fn call_tool(app: &App, session: &Session, name: &str, a: &Value) -> Result<
                 due_before: s(a, "due_before").map(String::from),
                 query: s(a, "query").map(String::from),
                 path: s(a, "folder").map(String::from),
+                ..Default::default()
             };
             let tasks: Vec<_> = app
                 .tasks(&f, Some(&v))?

@@ -12,6 +12,7 @@
   <link rel="modulepreload" href="/icons.js">
   <link rel="modulepreload" href="/i18n.js">
   <link rel="modulepreload" href="/views.js">
+  <link rel="modulepreload" href="/calendar.js">
   <link rel="modulepreload" href="/vendor/cm.js">
   <link rel="modulepreload" href="/editor.js">
   <link rel="modulepreload" href="/blocks.js">
@@ -254,6 +255,11 @@
         <button class="btn filled" value="ok" type="submit" id="conn-ok" data-i18n="action.save"></button>
       </div>
     </form>
+  </dialog>
+
+  <!-- Calendar: new / edit event (filled by calendar.js) -->
+  <dialog class="dialog basic cal-dialog" id="cal-dialog">
+    <form method="dialog" id="cal-form"></form>
   </dialog>
 
   <!-- Share target -->

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">MindCrab</string>
+    <string name="share_label">MindCrab\'a kaydet</string>
+    <string name="widget_agenda">Günlük ajanda</string>
+    <string name="widget_today">Bugün yapılacaklar</string>
+    <string name="widget_agenda_desc">Bugünün (ya da 3 günün, haftanın) görevleri saat sırasıyla</string>
+    <string name="widget_today_desc">Bugünün görevleri, tek dokunuşla tamamla</string>
+    <string name="widget_project">Büyük görev</string>
+    <string name="widget_project_desc">Bir büyük görevin ilerlemesi ve alt görevleri, tek dokunuşla tamamla</string>
+    <string name="widget_config_label">Widget ayarları</string>
+    <string name="add_subtask_label">Alt görev ekle</string>
+</resources>

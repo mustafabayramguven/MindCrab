@@ -1,6 +1,8 @@
 // Full-page views: tasks, calendar, AI activity, review & cleanup — plus the
 // privacy/connection settings and the share-target dialog.
 
+import { createCalendar } from "/calendar.js";
+
 export function createViews(h) {
   const { $, $$, esc, api, t, toast, fail, I, go, S, fmtTime, fmtFull, stem, dirOf, encPath, dialogPrompt, store, LANG, renderDiff, copy } = h;
   const page = () => $("#page-view");
@@ -42,6 +44,7 @@ export function createViews(h) {
       <div class="tx"><div class="t">${esc(linkText(x.text))}</div>
         <div class="meta">
           ${d ? `<span class="pill ${cls}">${x.due ? "📅" : "⏳"} ${esc(d)}</span>` : ""}
+          ${x.time ? `<span class="pill">🕘 ${esc(x.time)}${x.end ? `–${esc(x.end)}` : ""}</span>` : ""}
           ${x.priority > 0 ? `<span class="pill prio">${x.priority >= 2 ? "⏫" : "🔼"}</span>` : ""}
           ${x.done && x.done_date ? `<span class="pill">✅ ${esc(x.done_date)}</span>` : ""}
           <a href="#/n/${encPath(x.path)}">📄 ${esc(stem(x.path))}</a>
@@ -94,70 +97,10 @@ export function createViews(h) {
   }
 
   // ---------------------------------------------------------------- calendar
-  function isoWeek(d) {
-    const x = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
-    const day = x.getUTCDay() || 7;
-    x.setUTCDate(x.getUTCDate() + 4 - day);
-    const y0 = new Date(Date.UTC(x.getUTCFullYear(), 0, 1));
-    return [x.getUTCFullYear(), Math.ceil(((x - y0) / 86400000 + 1) / 7)];
-  }
-
   async function openPeriod(period, date) {
     try { const r = await api("POST", "/api/daily", { date, period }); await h.loadTree(); go(r.path); } catch (e) { fail(e); }
   }
-
-  async function showCalendar() {
-    const live = beginPage("calendar", t("nav.calendar"));
-    const base = S.calMonth || new Date(new Date().getFullYear(), new Date().getMonth(), 1);
-    S.calMonth = base;
-    let tasks = [];
-    try { ({ tasks } = await api("GET", "/api/tasks")); } catch {}
-    if (!live()) return;
-    const byDay = {};
-    for (const x of tasks) { const d = x.due || x.scheduled; if (d) (byDay[d] ||= []).push(x); }
-    const notes = new Set(S.notes.map((n) => n.path));
-    const dir = dailyDir();
-    const today = todayIso();
-    const first = new Date(base);
-    const offset = (first.getDay() + 6) % 7; // Monday first
-    const start = addDays(first, -offset);
-    const fmtMonth = new Intl.DateTimeFormat(LANG, { month: "long", year: "numeric" });
-    const dows = [...Array(7)].map((_, i) => new Intl.DateTimeFormat(LANG, { weekday: "short" }).format(addDays(start, i)));
-    let cells = `<span></span>${dows.map((d) => `<span class="dow">${esc(d)}</span>`).join("")}`;
-    for (let w = 0; w < 6; w++) {
-      const wd = addDays(start, w * 7);
-      if (w > 3 && wd.getMonth() !== base.getMonth()) break;
-      const [wy, wn] = isoWeek(wd);
-      const wpath = `${dir}/${wy}-W${pad(wn)}.md`;
-      cells += `<button class="wk${notes.has(wpath) ? " has" : ""}" data-week="${iso(wd)}" title="${wy}-W${pad(wn)}">${esc(t("cal.week"))}${wn}</button>`;
-      for (let i = 0; i < 7; i++) {
-        const d = addDays(wd, i), key = iso(d);
-        const tl = byDay[key] || [];
-        cells += `<button class="cal-day${d.getMonth() !== base.getMonth() ? " out" : ""}${key === today ? " today" : ""}" data-day="${key}">
-          <span class="n">${d.getDate()}</span>${notes.has(`${dir}/${key}.md`) ? `<span class="dot"></span>` : ""}
-          ${tl.length ? `<span class="tasks${key < today ? " late" : ""}">${esc(t("cal.tasks", { n: tl.length }))}</span>` : ""}</button>`;
-      }
-    }
-    const mpath = `${dir}/${base.getFullYear()}-${pad(base.getMonth() + 1)}.md`;
-    page().innerHTML = `
-      <div class="cal-head">
-        <button class="icon-btn" id="cal-prev">${I("chevron_left")}</button>
-        <button class="month headline-small" id="cal-month" title="${esc(t("cal.monthNote"))}">${esc(fmtMonth.format(base))}${notes.has(mpath) ? " •" : ""}</button>
-        <button class="btn text" id="cal-today">${esc(t("cal.today"))}</button>
-        <button class="icon-btn" id="cal-next">${I("chevron_right")}</button>
-      </div>
-      <div class="cal-grid">${cells}</div>`;
-    $("#cal-prev").onclick = () => { S.calMonth = new Date(base.getFullYear(), base.getMonth() - 1, 1); showCalendar(); };
-    $("#cal-next").onclick = () => { S.calMonth = new Date(base.getFullYear(), base.getMonth() + 1, 1); showCalendar(); };
-    $("#cal-today").onclick = () => { S.calMonth = null; showCalendar(); };
-    $("#cal-month").onclick = () => openPeriod("month", iso(base));
-    page().onclick = (e) => {
-      const d = e.target.closest("[data-day]");
-      if (d) return openPeriod("day", d.dataset.day);
-      const w = e.target.closest("[data-week]");
-      if (w) openPeriod("week", w.dataset.week);
-    };
-  }
+  const { showCalendar } = createCalendar({ ...h, beginPage, onPage, page, openPeriod, refreshTaskBadge, linkText, dailyDir });
 
   // ---------------------------------------------------------------- AI activity
   async function showActivity(append = false) {
