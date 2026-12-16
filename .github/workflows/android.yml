@@ -101,3 +101,34 @@ jobs:
           name: mindcrab-android
           path: dist/*.apk
           if-no-files-found: error
+
+  # Every green build pushed to main or the Android branch replaces the APK in the
+  # "android-latest" pre-release, so there is always one fixed download link.
+  prerelease:
+    needs: apk
+    if: >-
+      github.event_name == 'push' &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/claude/project-thread-qvoh94')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: android-latest
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mindcrab-android
+          path: dist
+      - name: Publish android-latest pre-release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          mv dist/*.apk dist/mindcrab-android.apk
+          (cd dist && sha256sum mindcrab-android.apk > SHA256SUMS)
+          gh release delete android-latest --yes --cleanup-tag || true
+          gh release create android-latest dist/mindcrab-android.apk dist/SHA256SUMS \
+            --prerelease --latest=false --target "$GITHUB_SHA" \
+            --title "MindCrab Android (test)" \
+            --notes "Test build from ${GITHUB_REF_NAME} at ${GITHUB_SHA::7}, replaced on every green build. Full releases come from v* tags."
