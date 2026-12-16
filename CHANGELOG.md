@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.4.0 — 2026-12-16
+
+Hooks for clients that have them, and a few things borrowed from avenoxbeyin.
+
+- **`mindcrab hook session-start`** (Claude Code, Codex): the tiny memory index and the current project's latest checkpoint, ~100 estimated tokens, once per session and again after context compaction (telling the assistant its earlier reads are gone). Remote over MCP with `MINDCRAB_URL` + `MINDCRAB_HOOK_TOKEN` (connection scope applies) or local.
+- **`mindcrab hook prompt`**: silent for ordinary messages; a one-line reminder only when a short message looks like a correction or a lasting preference (Turkish and English cues).
+- **`mindcrab hook-config claude|codex`** prints the settings to paste. Hooks never save anything and never fail the client.
+- **People:** `remember {person}` → `Memory/People/<name>.md` (`kind: person`, `aliases`); names and aliases resolve to the same note and match in queries.
+- **Synonyms:** `Synonyms.md` / `Sözlük.md` at the vault root (`- auth = kimlik doğrulama = login`) widens memory queries.
+- **Usage:** facts returned by reads are counted (`memory_usage`, kept across rebuilds); facts shown 10+ times and never confirmed are listed in Review.
+
 ## 1.3.0 — 2026-12-16
 
 Memory that looks after itself — within limits the user sets.
