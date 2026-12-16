@@ -51,6 +51,108 @@ pub struct TaskFilter {
     pub due_before: Option<String>,
     pub query: Option<String>,
     pub path: Option<String>,
+    /// Only tasks whose day (see [`TaskRow::date`]) is on or after this `YYYY-MM-DD`.
+    pub from: Option<String>,
+    /// Only tasks whose day is on or before this `YYYY-MM-DD`.
+    pub to: Option<String>,
+}
+
+/// A task to add (see [`App::create_task`]).
+#[derive(Debug, Default, Clone)]
+pub struct NewTask {
+    pub text: String,
+    pub due: Option<String>,
+    /// Start time `HH:MM`.
+    pub start: Option<String>,
+    /// End time `HH:MM` (needs a start).
+    pub end: Option<String>,
+    pub priority: i32,
+    /// Target note; default: the daily note of `due` (or today), under "Tasks".
+    pub path: Option<String>,
+    /// Add as a subtask of this task: (path, line, raw).
+    pub parent: Option<(String, usize, String)>,
+}
+
+fn bad_req(m: &str) -> AppError {
+    AppError::BadRequest(m.into())
+}
+
+/// `YYYY-MM-DD` (empty allowed when `empty_ok`).
+fn check_date(d: Option<&str>, what: &str, empty_ok: bool) -> AResult<()> {
+    match d {
+        None => Ok(()),
+        Some("") if empty_ok => Ok(()),
+        Some(d) => {
+            let ok = d.len() == 10 && chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").is_ok();
+            if ok {
+                Ok(())
+            } else {
+                Err(bad_req(&format!("{what} must be YYYY-MM-DD")))
+            }
+        }
+    }
+}
+
+/// `HH:MM`, 00:00–23:59 (empty allowed when `empty_ok`).
+fn check_time(t: Option<&str>, what: &str, empty_ok: bool) -> AResult<()> {
+    match t {
+        None => Ok(()),
+        Some("") if empty_ok => Ok(()),
+        Some(t) => {
+            let b = t.as_bytes();
+            let ok = b.len() == 5
+                && b[2] == b':'
+                && [0, 1, 3, 4].iter().all(|&i| b[i].is_ascii_digit())
+                && t[..2].parse::<u32>().is_ok_and(|h| h < 24)
+                && t[3..].parse::<u32>().is_ok_and(|m| m < 60);
+            if ok {
+                Ok(())
+            } else {
+                Err(bad_req(&format!("{what} must be HH:MM (00:00-23:59)")))
+            }
+        }
+    }
+}
+
+fn changed_meanwhile() -> AppError {
+    AppError::Conflict("the task changed meanwhile — reload and try again".into())
+}
+
+/// Fills [`TaskRow::date`]: due, else scheduled, else the parent's day, else the date
+/// of the daily note (`<daily_dir>/YYYY-MM-DD.md`).
+fn fill_dates(rows: &mut [TaskRow], daily_dir: &str) {
+    use std::collections::HashMap;
+    let at: HashMap<(String, i64), usize> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, t)| ((t.path.clone(), t.line), i))
+        .collect();
+    let prefix = format!("{}/", daily_dir.trim_matches('/'));
+    let daily = |path: &str| {
+        let d = path.strip_prefix(&prefix)?.strip_suffix(".md")?;
+        (d.len() == 10 && chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").is_ok())
+            .then(|| d.to_string())
+    };
+    let dates: Vec<Option<String>> = (0..rows.len())
+        .map(|i| {
+            let mut cur = i;
+            // Walk up the parents (bounded, in case of a stale index).
+            for _ in 0..64 {
+                let t = &rows[cur];
+                if let Some(d) = t.due.as_ref().or(t.scheduled.as_ref()) {
+                    return Some(d.clone());
+                }
+                match t.parent.and_then(|p| at.get(&(t.path.clone(), p))) {
+                    Some(&p) => cur = p,
+                    None => break,
+                }
+            }
+            daily(&rows[i].path)
+        })
+        .collect();
+    for (t, d) in rows.iter_mut().zip(dates) {
+        t.date = d;
+    }
 }
 
 fn not_found(p: &str) -> AppError {
@@ -415,10 +517,19 @@ impl App {
 
     pub fn tasks(&self, f: &TaskFilter, view: Option<&AiView>) -> AResult<Vec<TaskRow>> {
         let q = f.query.as_deref().map(str::to_lowercase);
-        Ok(self
-            .idx()
-            .tasks(f.include_done)?
+        // Done parents still give their subtasks a day, so read them all first.
+        let mut rows = self.idx().tasks(true)?;
+        fill_dates(&mut rows, &self.settings.daily_dir);
+        Ok(rows
             .into_iter()
+            .filter(|t| f.include_done || !t.done)
+            .filter(|t| {
+                (f.from.is_none() && f.to.is_none())
+                    || t.date.as_deref().is_some_and(|d| {
+                        f.from.as_deref().is_none_or(|a| d >= a)
+                            && f.to.as_deref().is_none_or(|b| d <= b)
+                    })
+            })
             // `can_read` covers `.mcpignore`; the row's own flag is checked too.
             .filter(|t| view.is_none_or(|v| !t.private && v.can_read(&t.path)))
             .filter(|t| {
@@ -483,6 +594,90 @@ impl App {
                 self.append(&daily, &line, Some("Tasks"), source)
             }
         }
+    }
+
+    /// Adds a task with optional time range and priority, as a subtask, into a note,
+    /// or under "Tasks" of the daily note of its due date (today without one).
+    pub fn create_task(&self, n: &NewTask, source: &str) -> AResult<WriteResult> {
+        let text = n.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if text.is_empty() {
+            return Err(bad_req("task text must not be empty"));
+        }
+        let due = n.due.as_deref().filter(|d| !d.is_empty());
+        let start = n.start.as_deref().filter(|d| !d.is_empty());
+        let end = n.end.as_deref().filter(|d| !d.is_empty());
+        check_date(due, "due", false)?;
+        check_time(start, "start", false)?;
+        check_time(end, "end", false)?;
+        if end.is_some() && start.is_none() {
+            return Err(bad_req("end needs a start time"));
+        }
+        let line = tasks::new_line(&text, due, start, end, n.priority);
+        if let Some((path, at, raw)) = &n.parent {
+            let path = Vault::clean_note(path).map_err(|e| bad_req(&e.to_string()))?;
+            if !self.vault.exists(&path) {
+                return Err(not_found(&path));
+            }
+            let content = self.vault.read(&path)?;
+            let (new, _) =
+                tasks::insert_subtask(&content, *at, raw, &line).ok_or_else(changed_meanwhile)?;
+            return self.write_note(&path, &new, Some(&crate::index::hash(&content)), source);
+        }
+        match n.path.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+            Some(p) => self.append(p, &line, None, source),
+            None => {
+                let daily = self.ensure_period("day", due, source)?;
+                self.append(&daily, &line, Some("Tasks"), source)
+            }
+        }
+    }
+
+    /// Rewrites one task (text, due date, times, priority, done) if its line still
+    /// equals `raw`.
+    pub fn edit_task(
+        &self,
+        path: &str,
+        line: usize,
+        raw: &str,
+        e: &tasks::Edit,
+        source: &str,
+    ) -> AResult<WriteResult> {
+        check_date(e.due.as_deref(), "due", true)?;
+        check_time(e.start.as_deref(), "start", true)?;
+        check_time(e.end.as_deref(), "end", true)?;
+        if e.text.as_deref().is_some_and(|t| t.trim().is_empty()) {
+            return Err(bad_req("task text must not be empty"));
+        }
+        // Without a start time an end is dropped (see `tasks::edit`).
+        if e.start.as_deref() == Some("") && e.end.as_deref().is_some_and(|x| !x.is_empty()) {
+            return Err(bad_req("end needs a start time"));
+        }
+        let path = Vault::clean_note(path).map_err(|e| bad_req(&e.to_string()))?;
+        if !self.vault.exists(&path) {
+            return Err(not_found(&path));
+        }
+        let content = self.vault.read(&path)?;
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let new = tasks::edit(&content, line, raw, e, &today).ok_or_else(changed_meanwhile)?;
+        self.write_note(&path, &new, Some(&crate::index::hash(&content)), source)
+    }
+
+    /// Removes one task (with its subtasks when `subtree`) if its line still equals `raw`.
+    pub fn delete_task(
+        &self,
+        path: &str,
+        line: usize,
+        raw: &str,
+        subtree: bool,
+        source: &str,
+    ) -> AResult<WriteResult> {
+        let path = Vault::clean_note(path).map_err(|e| bad_req(&e.to_string()))?;
+        if !self.vault.exists(&path) {
+            return Err(not_found(&path));
+        }
+        let content = self.vault.read(&path)?;
+        let new = tasks::delete(&content, line, raw, subtree).ok_or_else(changed_meanwhile)?;
+        self.write_note(&path, &new, Some(&crate::index::hash(&content)), source)
     }
 
     // ------------------------------------------------------------ bases
@@ -719,6 +914,156 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let a = App::open(d.path(), None, Settings::default()).unwrap();
         (d, a)
+    }
+
+    #[test]
+    fn calendar_task_writes() {
+        let (_d, a) = app();
+        let one = |path: &str, text: &str| {
+            a.tasks(
+                &TaskFilter {
+                    include_done: true,
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap()
+            .into_iter()
+            .find(|t| t.path == path && t.text == text)
+            .unwrap()
+        };
+        // Dated, no path: under "Tasks" of that day's daily note.
+        let r = a
+            .create_task(
+                &NewTask {
+                    text: "Toplantı".into(),
+                    due: Some("2026-12-18".into()),
+                    start: Some("09:00".into()),
+                    end: Some("10:30".into()),
+                    priority: 2,
+                    ..Default::default()
+                },
+                "web",
+            )
+            .unwrap();
+        assert_eq!(r.path, "Journal/2026-12-18.md");
+        let c = a.vault.read(&r.path).unwrap();
+        assert!(
+            c.contains("## Tasks\n\n- [ ] 09:00 - 10:30 Toplantı ⏫ 📅 2026-12-18\n"),
+            "{c}"
+        );
+        let big = one(&r.path, "Toplantı");
+        assert_eq!(big.time.as_deref(), Some("09:00"));
+        assert_eq!(big.end.as_deref(), Some("10:30"));
+        assert_eq!(big.date.as_deref(), Some("2026-12-18"));
+        // Subtasks inherit the parent's day.
+        for t in ["Gündem", "Notlar"] {
+            a.create_task(
+                &NewTask {
+                    text: t.into(),
+                    parent: Some((big.path.clone(), big.line as usize, big.raw.clone())),
+                    ..Default::default()
+                },
+                "web",
+            )
+            .unwrap();
+        }
+        let sub = one(&r.path, "Notlar");
+        assert_eq!(sub.parent, Some(big.line));
+        assert_eq!(sub.date.as_deref(), Some("2026-12-18"));
+        assert!(
+            a.vault
+                .read(&r.path)
+                .unwrap()
+                .contains("⏫ 📅 2026-12-18\n    - [ ] Gündem\n    - [ ] Notlar\n")
+        );
+        // Range filter.
+        let range = |from: &str, to: &str| {
+            a.tasks(
+                &TaskFilter {
+                    include_done: true,
+                    from: Some(from.into()),
+                    to: Some(to.into()),
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap()
+            .len()
+        };
+        assert_eq!(range("2026-12-18", "2026-12-18"), 3);
+        assert_eq!(range("2026-12-19", "2026-12-31"), 0);
+        // A stale raw is a conflict; bad values are rejected.
+        let stale = a.edit_task(
+            &big.path,
+            big.line as usize,
+            "- [ ] x",
+            &tasks::Edit::default(),
+            "web",
+        );
+        assert!(matches!(stale, Err(AppError::Conflict(_))));
+        for e in [
+            tasks::Edit {
+                due: Some("18.12.2026".into()),
+                ..Default::default()
+            },
+            tasks::Edit {
+                start: Some("24:00".into()),
+                ..Default::default()
+            },
+            tasks::Edit {
+                end: Some("9:00".into()),
+                ..Default::default()
+            },
+            tasks::Edit {
+                text: Some("  ".into()),
+                ..Default::default()
+            },
+        ] {
+            let r = a.edit_task(&big.path, big.line as usize, &big.raw, &e, "web");
+            assert!(matches!(r, Err(AppError::BadRequest(_))), "{e:?}");
+        }
+        // Move to another day and time.
+        a.edit_task(
+            &big.path,
+            big.line as usize,
+            &big.raw,
+            &tasks::Edit {
+                due: Some("2026-12-19".into()),
+                start: Some("14:00".into()),
+                end: Some("15:00".into()),
+                ..Default::default()
+            },
+            "web",
+        )
+        .unwrap();
+        let moved = one(&r.path, "Toplantı");
+        assert_eq!(moved.raw, "- [ ] 14:00 - 15:00 Toplantı ⏫ 📅 2026-12-19");
+        assert_eq!(range("2026-12-19", "2026-12-19"), 3);
+        // Delete with the subtree.
+        a.delete_task(&moved.path, moved.line as usize, &moved.raw, true, "web")
+            .unwrap();
+        assert_eq!(range("2026-12-01", "2026-12-31"), 0);
+        // Undated, no path: today's daily note.
+        let r = a
+            .create_task(
+                &NewTask {
+                    text: "Süt".into(),
+                    ..Default::default()
+                },
+                "web",
+            )
+            .unwrap();
+        assert_eq!(r.path, a.daily_path(None).unwrap());
+        let bad = a.create_task(
+            &NewTask {
+                text: "x".into(),
+                end: Some("10:00".into()),
+                ..Default::default()
+            },
+            "web",
+        );
+        assert!(matches!(bad, Err(AppError::BadRequest(_))));
     }
 
     #[test]

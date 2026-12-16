@@ -14,7 +14,7 @@ pub const SNIP_END: char = '\u{E001}';
 const MAX_REVISIONS_PER_NOTE: i64 = 100;
 
 /// Bump when derived data changes shape; forces a full re-read of the vault.
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 
 /// Web autosaves within this window share one revision (the state before the editing session).
 pub const COALESCE_MS: i64 = 5 * 60 * 1000;
@@ -216,7 +216,10 @@ impl Index {
                 due TEXT,
                 scheduled TEXT,
                 done_date TEXT,
-                priority INTEGER NOT NULL
+                priority INTEGER NOT NULL,
+                start_time TEXT,
+                end_time TEXT,
+                parent INTEGER
             );
             CREATE INDEX IF NOT EXISTS tasks_path ON tasks(path);
             CREATE TABLE IF NOT EXISTS activity(
@@ -278,6 +281,15 @@ impl Index {
         }
         if !has_col("connections", "profile")? {
             conn.execute("ALTER TABLE connections ADD COLUMN profile TEXT", [])?;
+        }
+        // Calendar times and subtasks (schema 6 re-reads the vault to fill them).
+        for col in ["start_time", "end_time"] {
+            if !has_col("tasks", col)? {
+                conn.execute(&format!("ALTER TABLE tasks ADD COLUMN {col} TEXT"), [])?;
+            }
+        }
+        if !has_col("tasks", "parent")? {
+            conn.execute("ALTER TABLE tasks ADD COLUMN parent INTEGER", [])?;
         }
         if !has_col("links", "stem")? {
             conn.execute(
@@ -575,7 +587,8 @@ impl Index {
         )?;
         {
             let mut ins = tx.prepare_cached(
-                "INSERT INTO tasks(path,line,text,raw,done,due,scheduled,done_date,priority) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                "INSERT INTO tasks(path,line,text,raw,done,due,scheduled,done_date,priority,start_time,end_time,parent)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
             )?;
             for t in &p.tasks {
                 ins.execute(params![
@@ -587,7 +600,10 @@ impl Index {
                     t.due,
                     t.scheduled,
                     t.done_date,
-                    t.priority
+                    t.priority,
+                    t.time,
+                    t.end,
+                    t.parent.map(|p| p as i64)
                 ])?;
             }
             let mut ins = tx.prepare_cached(
@@ -1476,6 +1492,33 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let i = Index::open(&d.path().join("i.db")).unwrap();
         (d, i)
+    }
+
+    #[test]
+    fn old_task_tables_get_calendar_columns() {
+        let d = tempfile::tempdir().unwrap();
+        let db = d.path().join("i.db");
+        {
+            let c = Connection::open(&db).unwrap();
+            c.execute_batch(
+                "CREATE TABLE tasks(path TEXT NOT NULL, line INTEGER NOT NULL, text TEXT NOT NULL,
+                    raw TEXT NOT NULL, done INTEGER NOT NULL, due TEXT, scheduled TEXT,
+                    done_date TEXT, priority INTEGER NOT NULL);",
+            )
+            .unwrap();
+        }
+        let i = Index::open(&db).unwrap();
+        let cols: Vec<String> = i
+            .conn
+            .prepare("PRAGMA table_info(tasks)")
+            .unwrap()
+            .query_map([], |r| r.get(1))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        for c in ["start_time", "end_time", "parent"] {
+            assert!(cols.iter().any(|x| x == c), "{c}");
+        }
     }
 
     #[test]

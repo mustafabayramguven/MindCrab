@@ -70,6 +70,15 @@ pub struct TaskRow {
     pub done_date: Option<String>,
     pub priority: i64,
     pub private: bool,
+    /// Start time `HH:MM`.
+    pub time: Option<String>,
+    /// End time `HH:MM`.
+    pub end: Option<String>,
+    /// Line of the parent task in the same note (subtasks).
+    pub parent: Option<i64>,
+    /// The task's day: due, else scheduled, else the parent's day, else the date of
+    /// the daily note it is in (filled in by `App::tasks`).
+    pub date: Option<String>,
 }
 
 /// (path, title, frontmatter json, mtime, private)
@@ -478,7 +487,8 @@ impl Index {
 
     pub fn tasks(&self, include_done: bool) -> Result<Vec<TaskRow>> {
         let mut st = self.conn.prepare(
-            "SELECT t.path, n.title, t.line, t.text, t.raw, t.done, t.due, t.scheduled, t.done_date, t.priority, n.private
+            "SELECT t.path, n.title, t.line, t.text, t.raw, t.done, t.due, t.scheduled, t.done_date, t.priority, n.private,
+                    t.start_time, t.end_time, t.parent
              FROM tasks t JOIN notes n ON n.path = t.path
              WHERE (?1 = 1 OR t.done = 0)
              ORDER BY t.done, COALESCE(t.due, t.scheduled, '9999') , t.priority DESC, t.path, t.line",
@@ -497,6 +507,10 @@ impl Index {
                     done_date: r.get(8)?,
                     priority: r.get(9)?,
                     private: r.get(10)?,
+                    time: r.get(11)?,
+                    end: r.get(12)?,
+                    parent: r.get(13)?,
+                    date: None,
                 })
             })?
             .collect::<Result<_, _>>()?)

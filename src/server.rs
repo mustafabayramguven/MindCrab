@@ -151,6 +151,8 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/pending/{id}/reject", post(pending_reject))
         .route("/tasks", get(tasks).post(add_task))
         .route("/tasks/toggle", post(toggle_task))
+        .route("/tasks/edit", post(edit_task))
+        .route("/tasks/delete", post(delete_task))
         .route("/base", post(base_query))
         .route("/memory-review", get(memory_review))
         .route("/remove-line", post(remove_line))
@@ -1473,6 +1475,22 @@ struct TasksQ {
     done: bool,
     /// Only count open tasks due on or before this day (`YYYY-MM-DD`) — for the nav badge.
     due_count: Option<String>,
+    /// Only tasks whose day (due, else scheduled, else the daily note's date) is on or
+    /// after this `YYYY-MM-DD` …
+    from: Option<String>,
+    /// … and on or before this one.
+    to: Option<String>,
+}
+
+/// `YYYY-MM-DD` query parameter.
+fn query_date(d: Option<String>, what: &str) -> Result<Option<String>, AppError> {
+    match d.filter(|d| !d.is_empty()) {
+        None => Ok(None),
+        Some(d) if d.len() == 10 && chrono::NaiveDate::parse_from_str(&d, "%Y-%m-%d").is_ok() => {
+            Ok(Some(d))
+        }
+        Some(_) => Err(AppError::BadRequest(format!("{what} must be YYYY-MM-DD"))),
+    }
 }
 
 /// Accepts `1`, `true`, `yes`, `on` (query-string friendly booleans).
@@ -1491,6 +1509,8 @@ async fn tasks(State(st): St, Query(q): Query<TasksQ>) -> ApiResult<Json<Value>>
         }
         let f = crate::features::TaskFilter {
             include_done: q.done,
+            from: query_date(q.from, "from")?,
+            to: query_date(q.to, "to")?,
             ..Default::default()
         };
         Ok(Json(json!({"tasks": app.tasks(&f, None)?})))
@@ -1498,23 +1518,93 @@ async fn tasks(State(st): St, Query(q): Query<TasksQ>) -> ApiResult<Json<Value>>
     .await
 }
 
+/// The task a write refers to: its note, 1-based line and the line as last read.
+#[derive(Deserialize)]
+struct TaskRef {
+    path: String,
+    line: usize,
+    raw: String,
+}
+
 #[derive(Deserialize)]
 struct AddTaskReq {
     text: String,
     due: Option<String>,
+    /// Start time `HH:MM`.
+    start: Option<String>,
+    /// End time `HH:MM`.
+    end: Option<String>,
     path: Option<String>,
+    #[serde(default)]
+    priority: i32,
+    /// Add as a subtask of this task.
+    parent: Option<TaskRef>,
 }
 
 async fn add_task(State(st): St, Json(r): Json<AddTaskReq>) -> ApiResult<Json<Value>> {
     run(&st, move |app| {
+        let n = crate::features::NewTask {
+            text: r.text,
+            due: r.due,
+            start: r.start,
+            end: r.end,
+            priority: r.priority,
+            path: r.path,
+            parent: r.parent.map(|p| (p.path, p.line, p.raw)),
+        };
         Ok(Json(
-            serde_json::to_value(app.add_task(
-                &r.text,
-                r.due.as_deref(),
-                r.path.as_deref(),
-                "web",
-            )?)
-            .unwrap(),
+            serde_json::to_value(app.create_task(&n, "web")?).unwrap(),
+        ))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct EditTaskReq {
+    path: String,
+    line: usize,
+    raw: String,
+    text: Option<String>,
+    /// `""` removes the field.
+    due: Option<String>,
+    start: Option<String>,
+    end: Option<String>,
+    /// 3 🔺, 2 ⏫, 1 🔼, 0 none, -1 🔽, -2 ⏬.
+    priority: Option<i32>,
+    done: Option<bool>,
+}
+
+async fn edit_task(State(st): St, Json(r): Json<EditTaskReq>) -> ApiResult<Json<Value>> {
+    run(&st, move |app| {
+        let e = crate::tasks::Edit {
+            text: r.text,
+            due: r.due,
+            start: r.start,
+            end: r.end,
+            priority: r.priority,
+            done: r.done,
+        };
+        Ok(Json(
+            serde_json::to_value(app.edit_task(&r.path, r.line, &r.raw, &e, "web")?).unwrap(),
+        ))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct DeleteTaskReq {
+    path: String,
+    line: usize,
+    raw: String,
+    #[serde(default)]
+    subtree: bool,
+}
+
+async fn delete_task(State(st): St, Json(r): Json<DeleteTaskReq>) -> ApiResult<Json<Value>> {
+    run(&st, move |app| {
+        Ok(Json(
+            serde_json::to_value(app.delete_task(&r.path, r.line, &r.raw, r.subtree, "web")?)
+                .unwrap(),
         ))
     })
     .await
