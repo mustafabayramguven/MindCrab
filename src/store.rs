@@ -2,7 +2,7 @@
 //! connections and the task list.
 
 use crate::index::{Index, Revision, now_ms};
-use crate::scope::Scope;
+use crate::scope::{Profile, Scope};
 use anyhow::Result;
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
@@ -50,6 +50,8 @@ pub struct Connection {
     pub review: bool,
     /// The AI may save important facts on its own (not only when asked).
     pub auto_capture: bool,
+    /// Memory automation profile (`review` and `auto_capture` follow from it).
+    pub profile: Profile,
     pub folders: Vec<String>,
     pub created: i64,
     pub last_used: Option<i64>,
@@ -363,14 +365,14 @@ impl Index {
         name: &str,
         token: &str,
         read_only: bool,
-        review: bool,
-        auto_capture: bool,
+        profile: Profile,
         folders: &[String],
     ) -> Result<i64> {
         let hint = format!("…{}", &token[token.len().saturating_sub(4)..]);
+        // The two switches are kept in step for older versions after a downgrade.
         self.conn.execute(
-            "INSERT INTO connections(name,token_hash,token_hint,read_only,review,folders,created,auto_capture) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
-            params![name, token_hash(token), hint, read_only, review, serde_json::to_string(folders)?, now_ms(), auto_capture],
+            "INSERT INTO connections(name,token_hash,token_hint,read_only,review,folders,created,auto_capture,profile) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            params![name, token_hash(token), hint, read_only, profile == Profile::Review, serde_json::to_string(folders)?, now_ms(), profile.captures(), profile.as_str()],
         )?;
         Ok(self.conn.last_insert_rowid())
     }
@@ -380,13 +382,12 @@ impl Index {
         id: i64,
         name: &str,
         read_only: bool,
-        review: bool,
-        auto_capture: bool,
+        profile: Profile,
         folders: &[String],
     ) -> Result<bool> {
         Ok(self.conn.execute(
-            "UPDATE connections SET name=?2, read_only=?3, review=?4, folders=?5, auto_capture=?6 WHERE id=?1",
-            params![id, name, read_only, review, serde_json::to_string(folders)?, auto_capture],
+            "UPDATE connections SET name=?2, read_only=?3, review=?4, folders=?5, auto_capture=?6, profile=?7 WHERE id=?1",
+            params![id, name, read_only, profile == Profile::Review, serde_json::to_string(folders)?, profile.captures(), profile.as_str()],
         )? > 0)
     }
 
@@ -399,13 +400,21 @@ impl Index {
 
     fn row_conn(r: &rusqlite::Row) -> rusqlite::Result<Connection> {
         let folders: String = r.get(6)?;
+        let profile = r
+            .get::<_, Option<String>>(10)?
+            .as_deref()
+            .and_then(Profile::parse)
+            .unwrap_or_else(|| {
+                Profile::from_flags(r.get(4).unwrap_or(false), r.get(9).unwrap_or(false))
+            });
         Ok(Connection {
             id: r.get(0)?,
             name: r.get(1)?,
             token_hint: r.get(2)?,
             read_only: r.get(3)?,
-            review: r.get(4)?,
-            auto_capture: r.get(9)?,
+            review: profile == Profile::Review,
+            auto_capture: profile.captures(),
+            profile,
             folders: serde_json::from_str(&folders).unwrap_or_default(),
             created: r.get(7)?,
             last_used: r.get(8)?,
@@ -414,7 +423,7 @@ impl Index {
 
     pub fn connections(&self) -> Result<Vec<Connection>> {
         let mut st = self.conn.prepare(
-            "SELECT id,name,token_hint,read_only,review,token_hash,folders,created,last_used,auto_capture FROM connections ORDER BY id",
+            "SELECT id,name,token_hint,read_only,review,token_hash,folders,created,last_used,auto_capture,profile FROM connections ORDER BY id",
         )?;
         Ok(st
             .query_map([], Self::row_conn)?
@@ -427,7 +436,7 @@ impl Index {
         let c = self
             .conn
             .query_row(
-                "SELECT id,name,token_hint,read_only,review,token_hash,folders,created,last_used,auto_capture FROM connections WHERE token_hash=?1",
+                "SELECT id,name,token_hint,read_only,review,token_hash,folders,created,last_used,auto_capture,profile FROM connections WHERE token_hash=?1",
                 [token_hash(token)],
                 Self::row_conn,
             )
@@ -444,12 +453,16 @@ impl Index {
                 )?;
             }
         }
-        Ok(c.map(|c| Scope {
-            name: c.name,
-            read_only: c.read_only,
-            review: c.review,
-            auto_capture: c.auto_capture,
-            folders: c.folders,
+        Ok(c.map(|c| {
+            Scope {
+                name: c.name,
+                read_only: c.read_only,
+                review: c.review,
+                auto_capture: c.auto_capture,
+                profile: c.profile,
+                folders: c.folders,
+            }
+            .with_profile(c.profile)
         }))
     }
 
@@ -527,14 +540,14 @@ mod tests {
                 "gemini",
                 "mc_secret_token_1234",
                 true,
-                true,
-                true,
+                Profile::Review,
                 &["Projeler".into()],
             )
             .unwrap();
         let s = i.connection_scope("mc_secret_token_1234").unwrap().unwrap();
         assert_eq!(s.name, "gemini");
-        assert!(s.read_only && s.review && s.auto_capture);
+        assert!(s.read_only && s.review && !s.auto_capture);
+        assert_eq!(s.profile, Profile::Review);
         assert!(i.connection_scope("wrong").unwrap().is_none());
         assert!(i.connections().unwrap()[0].last_used.is_some());
         assert_eq!(i.connections().unwrap()[0].token_hint, "…1234");
@@ -572,7 +585,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let i = Index::open(&d.path().join("i.db")).unwrap();
         let id = i
-            .add_connection("c", "mcc_token_abcd", false, false, false, &[])
+            .add_connection("c", "mcc_token_abcd", false, Profile::Manual, &[])
             .unwrap();
         let last = |i: &Index| i.connections().unwrap()[0].last_used;
         assert!(last(&i).is_none());

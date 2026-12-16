@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.3.0 — 2026-12-16
+
+Memory that looks after itself — within limits the user sets.
+
+- **Memory profiles** per connection: Manual (default), Review everything, Smart, Autonomous. They decide whether the assistant saves on its own and whether new facts, replacements and archiving wait for approval; guesses and possible contradictions always wait. Web: one *Memory* choice replaces the two switches. `MINDCRAB_MEMORY_PROFILE` for the main token and stdio; `MINDCRAB_REVIEW_REMEMBER` / `MINDCRAB_AUTO_CAPTURE` and connections saved by 1.2 keep their meaning.
+- **Checkpoints:** `remember` with `checkpoint: {done, next, open, refs}` keeps one short status per project (≤ ~160 tokens, links to the notes); a new one replaces the last, the same one twice is ignored, and a project read opens with it. Only Smart/Autonomous assistants are told to write them, and only after a milestone, a decision or unfinished work.
+- **Lifecycle:** remembering a known fact again (also reworded, same numbers) stamps `confirmed=<date>`; `remember {archive: id}` retires a fact under History with a reason; Review lists facts that *may be out of date* (expired, old `temp`, stale checkpoints, unconfirmed `wip`, facts unconfirmed for a year) with *Archive* / *Still true*.
+- **Provenance:** `memory_overview {id}` — note, writer, date, last confirmation, key, project, archive reason and the replacement chain.
+- **Dedupe:** near-identical facts (≥ 85 % shared words, same numbers in the same order) are confirmed instead of stored again; `memory_review` compares only facts that share a word (5,000 facts: 26 ms, release build).
+- **Ranking:** recency counts the last confirmation; with semantic search configured, a query no word matches falls back to the memory note closest in meaning.
+- API: `/api/memory/{id}/archive`, `/api/memory/{id}/confirm`; connections take `profile`.
+- Index: memory rows gain `confirmed` (rebuilt from the notes automatically), `connections.profile`.
+
 ## 1.2.0 — 2026-12-16
 
 Memory that sends only what matters now. Ideas from [avenoxbeyin](https://github.com/avenoxai/avenoxbeyin), done in Rust, deterministically, with no extra service or model.

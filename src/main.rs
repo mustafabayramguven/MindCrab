@@ -67,6 +67,10 @@ struct Cli {
     /// own, not only when asked. Named connections have their own switch.
     #[arg(long, env = "MINDCRAB_AUTO_CAPTURE", global = true, value_parser = BoolishValueParser::new())]
     auto_capture: bool,
+    /// Memory profile of the main MCP token and stdio: manual, review, smart or
+    /// autonomous. Overrides MINDCRAB_REVIEW_REMEMBER / MINDCRAB_AUTO_CAPTURE.
+    #[arg(long, env = "MINDCRAB_MEMORY_PROFILE", global = true)]
+    memory_profile: Option<String>,
     /// Token budget of a memory_overview read (estimated locally).
     #[arg(
         long,
@@ -231,6 +235,17 @@ fn main() -> Result<()> {
         None => web_token.clone(),
     };
 
+    let profile = match cli
+        .memory_profile
+        .as_deref()
+        .filter(|p| !p.trim().is_empty())
+    {
+        Some(p) => scope::Profile::parse(p).ok_or_else(|| {
+            anyhow::anyhow!("MINDCRAB_MEMORY_PROFILE must be manual, review, smart or autonomous")
+        })?,
+        None => scope::Profile::from_flags(cli.review_remember, cli.auto_capture),
+    };
+
     match cli.cmd.unwrap_or(Cmd::Serve) {
         Cmd::Token => {
             println!("web token: {web_token}");
@@ -239,12 +254,7 @@ fn main() -> Result<()> {
         }
         Cmd::Mcp => {
             app.full_sync()?;
-            stdio(
-                app,
-                cli.mcp_read_only,
-                cli.review_remember,
-                cli.auto_capture,
-            )
+            stdio(app, cli.mcp_read_only, profile)
         }
         Cmd::Serve => {
             let (changed, removed) = app.full_sync()?;
@@ -268,8 +278,7 @@ fn main() -> Result<()> {
                 web_token,
                 mcp_token,
                 mcp_read_only: cli.mcp_read_only,
-                mcp_review: cli.review_remember,
-                mcp_auto_capture: cli.auto_capture,
+                mcp_profile: profile,
                 cookie_secure: cli.cookie_secure,
             };
             let router = server::router(server::shared(app, cfg));
@@ -312,9 +321,9 @@ async fn shutdown() {
 }
 
 /// Newline-delimited JSON-RPC over stdio.
-fn stdio(app: Arc<App>, read_only: bool, review: bool, auto_capture: bool) -> Result<()> {
+fn stdio(app: Arc<App>, read_only: bool, profile: scope::Profile) -> Result<()> {
     let mut session = mcp::Session::new(
-        scope::Scope::full("stdio", read_only, review).with_auto_capture(auto_capture),
+        scope::Scope::full("stdio", read_only, false).with_profile(profile),
         false,
     );
     session.client = "stdio".into();

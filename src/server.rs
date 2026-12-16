@@ -2,7 +2,7 @@
 
 use crate::app::{AResult, App, AppError};
 use crate::mcp::{self, Session};
-use crate::scope::Scope;
+use crate::scope::{Profile, Scope};
 use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{Extensions, HeaderMap, HeaderValue, StatusCode, Uri, header};
@@ -30,10 +30,8 @@ pub struct Config {
     pub web_token: String,
     pub mcp_token: String,
     pub mcp_read_only: bool,
-    /// Default for the main MCP token: `remember` waits for approval.
-    pub mcp_review: bool,
-    /// Default for the main MCP token: the AI may save important facts on its own.
-    pub mcp_auto_capture: bool,
+    /// Memory profile of the main MCP token.
+    pub mcp_profile: Profile,
     pub cookie_secure: bool,
 }
 
@@ -156,6 +154,8 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/base", post(base_query))
         .route("/memory-review", get(memory_review))
         .route("/remove-line", post(remove_line))
+        .route("/memory/{id}/archive", post(memory_archive))
+        .route("/memory/{id}/confirm", post(memory_confirm))
         .route("/preview", get(preview))
         .route("/canvas", get(get_canvas).put(put_canvas))
         .merge(docs_api::routes())
@@ -901,8 +901,7 @@ async fn mcp_info(State(st): St, headers: HeaderMap) -> Json<Value> {
 async fn resolve_scope(st: &Arc<Shared>, token: &str) -> Option<(Scope, bool)> {
     if eq(token, &st.cfg.mcp_token) {
         return Some((
-            Scope::full("default", st.cfg.mcp_read_only, st.cfg.mcp_review)
-                .with_auto_capture(st.cfg.mcp_auto_capture),
+            Scope::full("default", st.cfg.mcp_read_only, false).with_profile(st.cfg.mcp_profile),
             false,
         ));
     }
@@ -1307,8 +1306,21 @@ struct ConnReq {
     review: bool,
     #[serde(default)]
     auto_capture: bool,
+    /// manual | review | smart | autonomous; without it the two switches decide.
+    #[serde(default)]
+    profile: Option<String>,
     #[serde(default)]
     folders: Vec<String>,
+}
+
+impl ConnReq {
+    fn profile(&self) -> Result<Profile, AppError> {
+        match self.profile.as_deref().filter(|p| !p.is_empty()) {
+            Some(p) => Profile::parse(p)
+                .ok_or_else(|| AppError::BadRequest(format!("unknown profile '{p}'"))),
+            None => Ok(Profile::from_flags(self.review, self.auto_capture)),
+        }
+    }
 }
 
 async fn list_connections(State(st): St) -> ApiResult<Json<Value>> {
@@ -1320,8 +1332,7 @@ async fn list_connections(State(st): St) -> ApiResult<Json<Value>> {
 
 async fn create_connection(State(st): St, Json(r): Json<ConnReq>) -> ApiResult<Json<Value>> {
     run(&st, move |app| {
-        let (id, token) =
-            app.create_connection(&r.name, r.read_only, r.review, r.auto_capture, &r.folders)?;
+        let (id, token) = app.create_connection(&r.name, r.read_only, r.profile()?, &r.folders)?;
         Ok(Json(json!({"id": id, "token": token})))
     })
     .await
@@ -1333,14 +1344,7 @@ async fn update_connection(
     Json(r): Json<ConnReq>,
 ) -> ApiResult<Json<Value>> {
     run(&st, move |app| {
-        app.update_connection(
-            id,
-            &r.name,
-            r.read_only,
-            r.review,
-            r.auto_capture,
-            &r.folders,
-        )?;
+        app.update_connection(id, &r.name, r.read_only, r.profile()?, &r.folders)?;
         Ok(Json(json!({"ok": true})))
     })
     .await
@@ -1441,6 +1445,22 @@ async fn remove_line(State(st): St, Json(r): Json<LineReq>) -> ApiResult<Json<Va
         Ok(Json(
             serde_json::to_value(app.remove_line(&r.path, r.line, &r.raw, "web")?).unwrap(),
         ))
+    })
+    .await
+}
+
+async fn memory_archive(State(st): St, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    run(&st, move |app| {
+        app.archive_record(&id, None, None, Profile::Manual, "web")?;
+        Ok(Json(json!({"ok": true})))
+    })
+    .await
+}
+
+async fn memory_confirm(State(st): St, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    run(&st, move |app| {
+        app.confirm_record(&id, "web")?;
+        Ok(Json(json!({"ok": true})))
     })
     .await
 }

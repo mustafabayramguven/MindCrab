@@ -69,7 +69,10 @@ One ~10 MB static binary, no database server, no CDN, no telemetry. Runs fine on
 - `memory_overview` → a small index at the start of a chat (topics, active project, pending approvals — about 35 estimated tokens with five topics, at most 20 topics listed); the assistant then asks for a topic, project or query and gets only the most relevant facts within a token budget (default 400 tokens, 5 facts) — or, with `since`, only what changed (`{}` when nothing did)
 - `search_notes` uses keywords **and meaning** when semantic search is on; `related_notes` surfaces notes the user never linked
 - `remember` → one fact per line in `Memory/<Topic>.md` with a kind (rule, decision, correction, preference…), optional `key` and `project`; a new value for the same key **replaces** the old one, which moves under `## History` instead of being deleted; repeats are not stored twice; replies `{"ok":true,"id":"m7f3a2c"}`
-- **Automatic capture** (off by default, per connection): the assistant may save your rules, decisions, corrections, preferences and unfinished work on its own; guesses (`kind: inference`) and possible contradictions always wait for your approval, secrets are refused
+- **Memory profiles** per connection — *Manual* (default), *Review everything*, *Smart*, *Autonomous*: decide whether the assistant saves on its own and what waits for your approval; guesses (`kind: inference`) and possible contradictions always wait, secrets are refused
+- **Checkpoints**: one short status per project (`done` / `next` / `open` / linked notes), only when something worth continuing happened; a project read opens with the latest one
+- **Lifecycle**: saying a fact again confirms it (`confirmed=` date); facts can be archived with a reason; expired, old temporary notes, stale checkpoints and unfinished work show up in Review as *may be out of date*
+- **Provenance**: `memory_overview {id}` shows who wrote a fact, when, when it was last confirmed and what it replaced
 - Surgical edits (`edit_note`, `append_to_note` under a heading) and optimistic locking (`expected_hash`) so an AI never silently overwrites your changes
 - **Every change is versioned** — by you, the web UI, an AI or an external editor — with a diff view and one-click restore
 - Deletes go to `.trash/`, never `rm`
@@ -167,7 +170,7 @@ bearer_token_env_var = "MINDCRAB_TOKEN"
 
 | Tool | What it does |
 |---|---|
-| `memory_overview` | Call first. No arguments: tiny index. `topic` / `project` / `query`: ranked facts within `budget` (tokens) and `limit`; `since`: only changes; `history`: replaced facts too; `compact:false`: the old full overview (`MEMORY.md`, recent notes, tags, tasks) |
+| `memory_overview` | Call first. No arguments: tiny index. `topic` / `project` / `query`: ranked facts within `budget` (tokens) and `limit`; `since`: only changes; `history`: replaced facts too; `id`: one fact with its provenance; `compact:false`: the old full overview (`MEMORY.md`, recent notes, tags, tasks) |
 | `search_notes` | Ranked search (keywords + meaning) with snippets; `tag:`, `path:`, `"phrase"`; `mode` = auto/keyword/semantic |
 | `read_note` | Full Markdown + hash + backlinks (accepts a path, name or title) |
 | `list_notes` | By folder, alphabetical or most recent |
@@ -176,9 +179,9 @@ bearer_token_env_var = "MINDCRAB_TOKEN"
 | `list_tags` | Tags with counts |
 | `query_notes` | Database-style query over frontmatter (same engine as bases) |
 | `list_tasks` | Open/done tasks with due dates, filters |
-| `memory_review` | Repeated and old facts to merge or refresh |
+| `memory_review` | Possible repeats and facts that may be out of date (with ids) |
 | `daily_note` | Read or append to a day's, week's or month's journal note |
-| `remember` | Save one durable fact to `Memory/<topic>.md` (`kind`, `key`, `project`, `supersedes`, `until`) |
+| `remember` | Save one durable fact to `Memory/<topic>.md` (`kind`, `key`, `project`, `supersedes`, `until`); `checkpoint` for a project status; `archive` to retire a fact |
 | `write_note` | Create / replace (with `expected_hash`) |
 | `edit_note` | Replace one exact snippet |
 | `append_to_note` | Append to the end or under a heading |
@@ -202,8 +205,17 @@ The tools of 0.x keep their names and inputs (a test pins them), so existing MCP
 
 - **Hide notes from all AIs**: add `ai: false` to a note's frontmatter, or list paths in **Settings → Hidden from AI** (stored as `.mcpignore` in the vault, gitignore syntax). Hidden notes never appear in search, links, tags, tasks or queries, and can't be read or changed — they look like they don't exist. A lock icon marks them in the file tree.
 - **Connections** (Settings → Connections): create one token per assistant. Each can be limited to folders (`Projects, Memory`), made read-only, and set to *facts need my approval* — then `remember` lands in **Review** instead of your notes. History shows changes as `mcp:<connection name>`. Delete a connection to revoke it instantly.
-- **Save important facts on its own** (per connection, off by default): when off, the assistant is told to use `remember` only when you ask; when on, it may save rules, decisions, corrections, preferences, goals and unfinished work by itself. Either way, guesses and possible contradictions go to **Review**, where you can approve, edit, reject or *replace the old fact*.
-- `MINDCRAB_REVIEW_REMEMBER=true` turns on approval for the main token too; `MINDCRAB_AUTO_CAPTURE=true` turns on automatic capture for the main token and stdio.
+- **Memory profile** (per connection):
+
+  | Profile | Saves on its own | New facts | Replace (key / supersedes) | Archive | Guesses, contradictions |
+  |---|---|---|---|---|---|
+  | Manual (default) | no — only when you ask | saved | saved | done | Review |
+  | Review everything | no — only when you ask | Review | Review | Review | Review |
+  | Smart | yes | saved | saved | Review | Review |
+  | Autonomous | yes | saved | saved | done | Review |
+
+  In **Review** you approve, edit, reject, *replace the old fact*, archive stale facts or keep them (*still true*).
+- `MINDCRAB_MEMORY_PROFILE=manual|review|smart|autonomous` sets the profile of the main token and stdio. The older `MINDCRAB_REVIEW_REMEMBER=true` (= review) and `MINDCRAB_AUTO_CAPTURE=true` (= smart) still work; connections saved by older versions keep their meaning.
 
 ### How the memory is organised
 
@@ -233,7 +245,10 @@ Each fact is one Markdown bullet — readable and editable in Obsidian, nothing 
 - **Kinds and weight:** `rule` 100 · `decision` 95 · `correction` 90 · `preference` / `goal` 85 · `project` / `wip` 80 · `fact` 70 · `checkpoint` 50 · `temp` 20. Rules, corrections, preferences and goals never age; other facts slowly lose rank; `until` makes a fact expire.
 - **Replacing, not deleting:** a new fact with the same `key` (same topic and project) or an explicit `supersedes` id moves the old line under `## History` (or `## Geçmiş`). Normal reads skip it, `history:true` shows it. Without a key, a fact that looks like a contradiction of an existing rule/decision/preference goes to Review.
 - **Projects:** facts with `project=x` are only returned for project `x`; global facts come along only when they are standing rules/preferences or match the query.
-- **Ranking** is local and deterministic: kind weight + query word overlap (Turkish suffixes folded) + project match + recency + who wrote it. No model, no embeddings needed.
+- **Ranking** is local and deterministic: kind weight + query word overlap (Turkish suffixes folded) + project match + recency (the newer of written / confirmed) + who wrote it. No model needed; when semantic search is configured and no word matches, the facts of the memory note closest in meaning are used.
+- **Checkpoints:** `remember` with `checkpoint: {done, next, open, refs}` and a `project` writes one line (`done: …; next: …; open: …; see [[note]]`, at most ~160 tokens). Each project keeps one live checkpoint — a new one replaces the previous (kept in History), the same one twice is ignored. A `project` / `topic` read without a query starts with it. Assistants in the Smart and Autonomous profiles are told to save one only after a milestone, a decision or unfinished work — never a summary of every chat.
+- **Confirm, archive, stale:** remembering a fact that is already there (also in other words — same numbers, ≥ 85 % of the words) stamps `confirmed=<today>` instead of adding it again. `remember {archive: id, fact: reason}` moves a fact under History as `archived: reason`. `memory_review` lists *possible repeats* (compared through shared words, not all pairs) and facts that *may be out of date*: expired, `temp` older than 30 days, checkpoints older than 60, `wip` not confirmed for 90, other facts not confirmed for a year. Rules, corrections, preferences and goals never go stale by age.
+- **Provenance:** `memory_overview {id: "m7f3a2c"}` returns that fact's note, kind, status, writer, date, last confirmation, key, project, archive reason and its replacement chain in both directions.
 - **Token budget:** sizes are estimated locally (~3.5 ASCII / ~1.5 other characters per token, on the high side); a long fact is cut at a sentence or word boundary.
 - **`since`:** every read in a topic/project returns `rev`; passing it back returns only added, replaced or removed facts. A cursor is tied to the connection's permissions and to that topic/project, so a permission change or a different scope falls back to a full read.
 - The `Memory/` notes stay the source of truth: the index (`memory` table) is rebuilt from them on reindex, and an existing vault is picked up on the first start after an upgrade — old lines are not rewritten.
@@ -326,8 +341,9 @@ All options are flags or environment variables.
 | `MINDCRAB_TOKEN` | generated | Web UI + REST API token (≥ 16 chars) |
 | `MINDCRAB_MCP_TOKEN` | = web token | Separate token for AI clients |
 | `MINDCRAB_MCP_READ_ONLY` | `false` | Expose only read tools |
-| `MINDCRAB_REVIEW_REMEMBER` | `false` | `remember` over the main token waits for approval |
-| `MINDCRAB_AUTO_CAPTURE` | `false` | Over the main token / stdio the AI may save important facts on its own |
+| `MINDCRAB_REVIEW_REMEMBER` | `false` | Same as profile `review` |
+| `MINDCRAB_MEMORY_PROFILE` | – | `manual`, `review`, `smart` or `autonomous` for the main token / stdio (overrides the next two) |
+| `MINDCRAB_AUTO_CAPTURE` | `false` | Same as profile `smart` |
 | `MINDCRAB_MEMORY_BUDGET` | `400` | Token budget of a `memory_overview` read (estimated locally) |
 | `MINDCRAB_MEMORY_LIMIT` | `5` | Facts returned by a `memory_overview` read |
 | `MINDCRAB_COOKIE_SECURE` | `false` | `Secure` cookie (use with HTTPS) |
@@ -382,7 +398,8 @@ MindCrab, Rust ile yazılmış, kendi sunucunda çalışan Obsidian benzeri bir 
 4. Uygulamayı telefona kur. Açtığın notlar çevrimdışı da okunur; çevrimdışı yaptığın değişiklikler bağlantı gelince kaydedilir.
 5. **Ayarlar → Yapay zekâdan gizli** bölümünde istediğin klasörleri gizle (ya da nota `ai: false` yaz). **Bağlantılar** bölümünden her asistana ayrı, klasörle sınırlı ya da onaylı anahtar ver.
 6. Asistanlar sohbet başında `memory_overview` ile küçük bir dizin alır (beş konuda yaklaşık 35 token), sonra yalnızca o konuya/projeye ait en ilgili bilgileri ister. Küçük bilgileri `Memory/<Konu>.md` içine tür (kural, karar, düzeltme, tercih…) ve isteğe bağlı anahtarla tek satır olarak kaydeder; aynı anahtarın yeni değeri eskisini silmez, `## History` altına taşır. Yaptıkları her değişiklik notun **Geçmiş** sekmesinde görünür ve geri alınabilir.
-7. **Bağlantılar** bölümündeki *Önemli bilgileri kendiliğinden kaydetsin* anahtarı varsayılan olarak kapalıdır. Açarsan asistan kurallarını, kararlarını, düzeltmelerini ve yarım kalan işlerini kendisi kaydedebilir; tahminler ve çelişebilecek bilgiler her zaman **Onay ve temizlik** sayfasında seni bekler.
+7. **Bağlantılar** bölümünde her asistana bir **hafıza profili** seç: *Manuel* (varsayılan, yalnızca istediğini kaydeder), *Her şey onayımla*, *Akıllı* (kurallarını, kararlarını, düzeltmelerini ve yarım işleri kendisi kaydeder; arşivleme onayını bekler) ya da *Otonom*. Tahminler ve çelişebilecek bilgiler her zaman **Onay ve temizlik** sayfasında seni bekler; orada eskimiş olabilecek bilgileri arşivleyebilir ya da "hâlâ doğru" diyebilirsin.
+8. Asistan önemli bir aşama bittiğinde ya da iş yarım kaldığında proje için tek satırlık bir **checkpoint** bırakır (yapılan, sıradaki, açık kalanlar). Yeni oturumda projeyi okuyunca ilk bu gelir.
 
 **1.0 ile gelenler:** yazarken biçimlenen editör (`/` menüsü), durum çipli akıllı tablolar, tablodan grafik, notun içinde canlı görünen HTML tasarımlar (Claude Design çıktıları gibi), yorumlar ve öneriler (yapay zekâ da yorum/öneri bırakabilir), not ikonu ve kapak, sekmeler, salt okunur paylaşım linki, Word/PDF/HTML dışa aktarma ve yapay zekâ bir notu değiştirince anında güncellenen sayfa. Eski MCP bağlantıları aynen çalışır.
 

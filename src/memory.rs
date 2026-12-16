@@ -20,6 +20,7 @@
 use crate::app::{AResult, App, AppError};
 use crate::features::AiView;
 use crate::index::Index;
+use crate::scope::Profile;
 use regex::Regex;
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
@@ -29,7 +30,7 @@ use std::fmt::Write as _;
 use std::sync::LazyLock;
 
 /// Bump when the derived `memory` rows change shape: they are rebuilt from the notes.
-const MEMORY_VERSION: i64 = 1;
+const MEMORY_VERSION: i64 = 2;
 /// Removed records remembered for `since` reads; older cursors fall back to a full read.
 const MAX_GONE: i64 = 5000;
 /// Longest fact `remember` accepts (characters).
@@ -299,6 +300,8 @@ pub struct Record {
     pub supersedes: Option<String>,
     pub superseded_by: Option<String>,
     pub until: Option<String>,
+    /// Last day the fact was confirmed (remembered again or kept in review).
+    pub confirmed: Option<String>,
     /// active | superseded | archived
     pub status: &'static str,
 }
@@ -319,7 +322,9 @@ fn is_field(f: &str) -> bool {
         || f.starts_with("until=")
         || f.starts_with("replaces ")
         || f.starts_with("superseded")
+        || f.starts_with("confirmed=")
         || f == "archived"
+        || f.starts_with("archived:")
 }
 
 /// Parses one bullet body (after the bullet) into text, stamp and id.
@@ -399,6 +404,7 @@ pub fn parse(path: &str, content: &str) -> Vec<Record> {
             supersedes: None,
             superseded_by: None,
             until: None,
+            confirmed: None,
             status: "active",
         };
         if let Some(inner) = stamp {
@@ -421,6 +427,8 @@ pub fn parse(path: &str, content: &str) -> Vec<Record> {
                     r.project = clean_project(v);
                 } else if let Some(v) = f.strip_prefix("until=") {
                     r.until = valid_date(v.trim()).then(|| v.trim().to_string());
+                } else if let Some(v) = f.strip_prefix("confirmed=") {
+                    r.confirmed = valid_date(v.trim()).then(|| v.trim().to_string());
                 } else if let Some(v) = f.strip_prefix("replaces ") {
                     r.supersedes = Some(v.trim().trim_start_matches('^').to_string());
                 } else if let Some(v) = f.strip_prefix("superseded by ") {
@@ -629,6 +637,7 @@ pub struct Row {
     pub date: Option<String>,
     pub who: Option<String>,
     pub until: Option<String>,
+    pub confirmed: Option<String>,
     pub seq: i64,
 }
 
@@ -681,10 +690,11 @@ fn row_from(r: &rusqlite::Row) -> rusqlite::Result<Row> {
         who: r.get(9)?,
         until: r.get(10)?,
         seq: r.get(11)?,
+        confirmed: r.get(12)?,
     })
 }
 
-const ROW_COLS: &str = "id,path,raw,text,kind,key,project,status,date,who,until,seq";
+const ROW_COLS: &str = "id,path,raw,text,kind,key,project,status,date,who,until,seq,confirmed";
 
 /// Brings the `memory` rows of one note in line with its text. `content` is
 /// None when the note is gone (or outside the memory folder). Records whose line
@@ -725,10 +735,10 @@ pub(crate) fn sync_note(
             _ => {
                 let seq = next_seq(tx)?;
                 tx.execute(
-                    "INSERT INTO memory(id,path,line,raw,text,fp,kind,key,project,status,date,who,until,seq,sig)
-                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)
+                    "INSERT INTO memory(id,path,line,raw,text,fp,kind,key,project,status,date,who,until,seq,sig,confirmed)
+                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)
                      ON CONFLICT(path,id) DO UPDATE SET line=?3,raw=?4,text=?5,fp=?6,kind=?7,key=?8,
-                       project=?9,status=?10,date=?11,who=?12,until=?13,seq=?14,sig=?15",
+                       project=?9,status=?10,date=?11,who=?12,until=?13,seq=?14,sig=?15,confirmed=?16",
                     params![
                         r.id,
                         path,
@@ -744,7 +754,8 @@ pub(crate) fn sync_note(
                         r.who,
                         r.until,
                         seq,
-                        s
+                        s,
+                        r.confirmed
                     ],
                 )?;
             }
@@ -793,6 +804,21 @@ pub fn in_memory_dir(path: &str, prefix: &str) -> bool {
 impl Index {
     /// Creates the memory tables (idempotent). Called from [`Index::open`].
     pub(crate) fn memory_migrate(&self) -> anyhow::Result<()> {
+        // The rows are derived data: an older shape is dropped and rebuilt
+        // from the notes by `set_memory_dir` (its version check fails).
+        let has_confirmed = {
+            let mut st = self.conn.prepare("PRAGMA table_info(memory)")?;
+            let cols = st
+                .query_map([], |r| r.get::<_, String>(1))?
+                .collect::<Result<Vec<_>, _>>()?;
+            cols.is_empty() || cols.iter().any(|c| c == "confirmed")
+        };
+        if !has_confirmed {
+            self.conn.execute_batch(
+                "DROP TABLE IF EXISTS memory; DROP TABLE IF EXISTS memory_gone;
+                 DELETE FROM meta WHERE key='memory_ver';",
+            )?;
+        }
         self.conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS memory(
                 id TEXT NOT NULL,
@@ -810,6 +836,7 @@ impl Index {
                 until TEXT,
                 seq INTEGER NOT NULL,
                 sig TEXT NOT NULL,
+                confirmed TEXT,
                 PRIMARY KEY(path, id)
             );
             CREATE INDEX IF NOT EXISTS memory_fp ON memory(fp);
@@ -938,7 +965,79 @@ impl Index {
 
 // ---------------------------------------------------------------- remember
 
-/// What `remember` was asked to store.
+/// Most a checkpoint may take (estimated tokens): it is read at the start of
+/// the next session, so it stays a few lines.
+pub const MAX_CHECKPOINT_TOKENS: usize = 160;
+
+/// Where a session stopped: what got done, what comes next, what is open.
+#[derive(Debug, Default, Clone)]
+pub struct Checkpoint {
+    pub done: Option<String>,
+    pub next: Option<String>,
+    pub open: Vec<String>,
+    /// Notes the work is in (`[[links]]` in the record).
+    pub refs: Vec<String>,
+}
+
+impl Checkpoint {
+    pub fn from_json(v: &Value) -> Option<Self> {
+        let o = v.as_object()?;
+        let s = |k: &str| {
+            o.get(k)
+                .and_then(Value::as_str)
+                .map(|x| x.replace(['\n', '\r'], " ").trim().to_string())
+                .filter(|x| !x.is_empty())
+        };
+        let list = |k: &str| -> Vec<String> {
+            match o.get(k) {
+                Some(Value::Array(a)) => a
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(|x| x.replace(['\n', '\r'], " ").trim().to_string())
+                    .filter(|x| !x.is_empty())
+                    .collect(),
+                Some(Value::String(x)) if !x.trim().is_empty() => vec![x.trim().to_string()],
+                _ => Vec::new(),
+            }
+        };
+        Some(Self {
+            done: s("done"),
+            next: s("next"),
+            open: list("open"),
+            refs: list("refs"),
+        })
+    }
+
+    /// One line: `done: …; next: …; open: a, b; see [[x]]`. `fallback` (the
+    /// fact) stands in for a missing `done`.
+    fn text(&self, fallback: &str) -> String {
+        let mut parts = Vec::new();
+        let done = self
+            .done
+            .clone()
+            .or_else(|| Some(fallback.trim().to_string()).filter(|f| !f.is_empty()));
+        if let Some(d) = done {
+            parts.push(format!("done: {d}"));
+        }
+        if let Some(n) = &self.next {
+            parts.push(format!("next: {n}"));
+        }
+        if !self.open.is_empty() {
+            parts.push(format!("open: {}", self.open.join(", ")));
+        }
+        if !self.refs.is_empty() {
+            let links: Vec<String> = self
+                .refs
+                .iter()
+                .map(|r| format!("[[{}]]", r.trim_end_matches(".md").replace(['[', ']'], "")))
+                .collect();
+            parts.push(format!("see {}", links.join(", ")));
+        }
+        parts.join("; ")
+    }
+}
+
+/// What `remember` was asked to do.
 #[derive(Debug, Default, Clone)]
 pub struct MemInput {
     pub fact: String,
@@ -949,6 +1048,9 @@ pub struct MemInput {
     pub project: Option<String>,
     pub supersedes: Option<String>,
     pub until: Option<String>,
+    pub checkpoint: Option<Checkpoint>,
+    /// Id of a fact to move under History (the fact is the reason).
+    pub archive: Option<String>,
     pub source: String,
 }
 
@@ -959,7 +1061,7 @@ pub enum MemOutcome {
         path: String,
         replaced: Option<String>,
     },
-    /// Already remembered (same fingerprint): nothing written.
+    /// Already remembered: nothing new written (at most its confirmed date).
     Duplicate { id: String },
     /// Waiting in the approval queue.
     Queued {
@@ -967,6 +1069,8 @@ pub enum MemOutcome {
         similar: Option<String>,
         reason: &'static str,
     },
+    /// Moved under History.
+    Archived { id: String, path: String },
 }
 
 impl MemOutcome {
@@ -986,6 +1090,7 @@ impl MemOutcome {
                 Some(s) => json!({"ok": true, "queued": true, "similar": s}),
                 None => json!({"ok": true, "queued": true}),
             },
+            MemOutcome::Archived { id, .. } => json!({"ok": true, "archived": id}),
         }
         .to_string()
     }
@@ -995,6 +1100,27 @@ impl MemOutcome {
 /// existing record: without an explicit `key`/`supersedes`, those go to review.
 fn conflict_prone(kind: &str) -> bool {
     matches!(kind, "rule" | "decision" | "correction" | "preference")
+}
+
+/// Same topic, same kind, these shared words (Jaccard) and the same numbers:
+/// the same fact in slightly other words.
+const NEAR_DUPLICATE: f32 = 0.85;
+
+fn near_duplicate(x: &str, y: &str) -> bool {
+    // Numbers must match in the same order ("4 GB" is not "8 GB", "1 2" not "2 1").
+    let nums = |s: &str| -> Vec<String> {
+        fold(s)
+            .split(' ')
+            .filter(|w| w.chars().any(|c| c.is_ascii_digit()))
+            .map(String::from)
+            .collect()
+    };
+    let (a, b) = (stems(x), stems(y));
+    if a.is_empty() || b.is_empty() || nums(x) != nums(y) {
+        return false;
+    }
+    let inter = a.intersection(&b).count() as f32;
+    inter / a.union(&b).count() as f32 >= NEAR_DUPLICATE
 }
 
 /// Parsed, validated input ready to write.
@@ -1009,11 +1135,25 @@ struct Clean {
 }
 
 fn clean_input(i: &MemInput) -> AResult<Clean> {
-    let text = i.fact.replace(['\n', '\r'], " ").trim().to_string();
+    let (text, checkpoint) = match &i.checkpoint {
+        Some(cp) => (cp.text(&i.fact), true),
+        None => (i.fact.replace(['\n', '\r'], " ").trim().to_string(), false),
+    };
     if text.is_empty() {
-        return Err(AppError::BadRequest("fact must not be empty".into()));
+        return Err(AppError::BadRequest(if checkpoint {
+            "checkpoint needs done, next or open".into()
+        } else {
+            "fact must not be empty".into()
+        }));
     }
-    if text.chars().count() > MAX_FACT_CHARS {
+    if checkpoint {
+        if est_tokens(&text) > MAX_CHECKPOINT_TOKENS {
+            return Err(AppError::BadRequest(format!(
+                "checkpoint too long (~{} tokens, max {MAX_CHECKPOINT_TOKENS}) — keep done/next/open to a few words each",
+                est_tokens(&text)
+            )));
+        }
+    } else if text.chars().count() > MAX_FACT_CHARS {
         return Err(AppError::BadRequest(format!(
             "fact too long (max {MAX_FACT_CHARS} characters) — keep it to one or two sentences"
         )));
@@ -1024,13 +1164,15 @@ fn clean_input(i: &MemInput) -> AResult<Clean> {
         ));
     }
     let raw_kind = i.kind.as_deref().map(str::trim).filter(|k| !k.is_empty());
-    let inference = raw_kind.is_some_and(|k| {
-        matches!(
-            fold(k).as_str(),
-            "inference" | "guess" | "cikarim" | "tahmin"
-        )
-    });
+    let inference = !checkpoint
+        && raw_kind.is_some_and(|k| {
+            matches!(
+                fold(k).as_str(),
+                "inference" | "guess" | "cikarim" | "tahmin"
+            )
+        });
     let kind = match raw_kind {
+        _ if checkpoint => "checkpoint",
         None => "fact",
         Some(_) if inference => "fact",
         Some(k) => parse_kind(k).ok_or_else(|| {
@@ -1052,7 +1194,12 @@ fn clean_input(i: &MemInput) -> AResult<Clean> {
     Ok(Clean {
         text,
         kind,
-        key: i.key.as_deref().and_then(clean_key),
+        // One live checkpoint per project: the new one replaces the last.
+        key: if checkpoint {
+            Some("checkpoint".into())
+        } else {
+            i.key.as_deref().and_then(clean_key)
+        },
         project: i.project.as_deref().and_then(clean_project),
         until,
         supersedes: i
@@ -1072,6 +1219,16 @@ fn same_project(a: Option<&str>, b: Option<&str>) -> bool {
     }
 }
 
+/// A free-text stamp field value: no stamp syntax, one short line.
+fn field_text(s: &str) -> String {
+    let t: String = s
+        .replace(['·', '_', '—', '^', '\n', '\r'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    t.chars().take(80).collect()
+}
+
 impl App {
     pub(crate) fn new_memory_id(&self) -> AResult<String> {
         for _ in 0..16 {
@@ -1087,11 +1244,6 @@ impl App {
         )))
     }
 
-    /// Stores a memory record (or finds it already stored, or queues it for
-    /// approval). `view` limits which existing records are considered (MCP);
-    /// the caller has already checked that the topic note is writable.
-    /// With `review`, everything goes to the approval queue. `checked` skips the
-    /// "may contradict" queueing (the user approved this exact record).
     /// The topic a record goes to: its topic, else its project, else Inbox.
     fn record_topic(input: &MemInput) -> Option<String> {
         input
@@ -1131,15 +1283,142 @@ impl App {
         self.resolve_topic_path(Self::record_topic(input).as_deref())
     }
 
+    /// Rewrites one record line of `path` (found by id and its indexed text).
+    /// Call with the write lock held.
+    fn rewrite_record(
+        &self,
+        row: &Row,
+        source: &str,
+        change: impl FnOnce(&str, Record) -> String,
+    ) -> AResult<()> {
+        let content = self.vault.read(&row.path)?;
+        let rec = parse(&row.path, &content)
+            .into_iter()
+            .find(|r| r.id == row.id && r.raw == row.raw)
+            .ok_or_else(|| AppError::Conflict("the memory changed meanwhile — try again".into()))?;
+        let new = change(&content, rec);
+        if new != content {
+            self.persist(&row.path, &new, source)?;
+        }
+        Ok(())
+    }
+
+    /// Marks a record as still true today (`confirmed=` in its stamp). No write
+    /// when it was written or confirmed today already. Call with the write lock.
+    fn confirm_locked(&self, row: &Row, source: &str) -> AResult<()> {
+        let t = today();
+        if row.date.as_deref() == Some(t.as_str()) || row.confirmed.as_deref() == Some(t.as_str()) {
+            return Ok(());
+        }
+        self.rewrite_record(row, source, |content, mut rec| {
+            rec.fields.retain(|f| !f.starts_with("confirmed="));
+            rec.fields.push(format!("confirmed={t}"));
+            replace_line(content, rec.line, &render(&rec))
+        })
+    }
+
+    /// Confirms a record from the web UI ("still true").
+    pub fn confirm_record(&self, id: &str, source: &str) -> AResult<()> {
+        let _w = self.wlock();
+        let row = self
+            .idx()
+            .memory_by_id(id)?
+            .into_iter()
+            .find(|r| r.status == "active")
+            .ok_or_else(|| AppError::NotFound(format!("no active memory ^{id}")))?;
+        self.confirm_locked(&row, source)
+    }
+
+    /// Moves a record under History as archived (with an optional reason). The
+    /// AI may do this directly in the manual and autonomous profiles; in the
+    /// others it waits for the user's approval.
+    pub fn archive_record(
+        &self,
+        id: &str,
+        reason: Option<&str>,
+        view: Option<&AiView>,
+        profile: Profile,
+        source: &str,
+    ) -> AResult<MemOutcome> {
+        let id = id.trim().trim_start_matches('^');
+        let _w = self.wlock();
+        let row = self
+            .idx()
+            .memory_by_id(id)?
+            .into_iter()
+            .find(|r| r.status == "active" && view.is_none_or(|v| v.can_read(&r.path)))
+            .ok_or_else(|| AppError::BadRequest(format!("no active memory ^{id}")))?;
+        if view.is_some_and(|v| !v.can_write(&row.path)) {
+            return Err(AppError::BadRequest(format!(
+                "this connection may not change '{}'",
+                row.path
+            )));
+        }
+        let reason = reason.map(field_text).filter(|r| !r.is_empty());
+        if view.is_some() && !profile.archives() {
+            for p in self.idx().pending()? {
+                if p.meta["action"] == "archive" && p.meta["target"] == id {
+                    return Ok(MemOutcome::Queued {
+                        pending_id: p.id,
+                        similar: Some(id.into()),
+                        reason: "archive",
+                    });
+                }
+            }
+            let meta =
+                json!({"action": "archive", "target": id, "reason": reason, "kind": row.kind});
+            let pid = self.idx().add_pending_meta(
+                source,
+                Some(topic_stem(&row.path)),
+                &row.text,
+                &[],
+                &meta,
+            )?;
+            return Ok(MemOutcome::Queued {
+                pending_id: pid,
+                similar: Some(id.into()),
+                reason: "archive",
+            });
+        }
+        self.rewrite_record(&row, source, |content, mut rec| {
+            rec.fields.push(match &reason {
+                Some(r) => format!("archived: {r}"),
+                None => "archived".into(),
+            });
+            let mut lines: Vec<&str> = content.split('\n').collect();
+            lines.remove(rec.line - 1);
+            insert_history(&lines.join("\n"), &render(&rec))
+        })?;
+        Ok(MemOutcome::Archived {
+            id: id.into(),
+            path: row.path,
+        })
+    }
+
+    /// Stores a memory record (or finds it already stored, or queues it for
+    /// approval). `view` limits which existing records are considered (MCP);
+    /// the caller has already checked that the topic note is writable. The
+    /// profile decides what waits for approval. `checked` skips the "may
+    /// contradict" queueing (the user approved this exact record).
     pub fn remember_record(
         &self,
         input: &MemInput,
         view: Option<&AiView>,
-        review: bool,
+        profile: Profile,
         checked: bool,
     ) -> AResult<MemOutcome> {
+        if let Some(id) = input.archive.as_deref().filter(|a| !a.trim().is_empty()) {
+            let reason = Some(input.fact.as_str()).filter(|f| !f.trim().is_empty());
+            return self.archive_record(id, reason, view, profile, &input.source);
+        }
+        let review = profile == Profile::Review;
         let c = clean_input(input)?;
         let topic = Self::record_topic(input);
+        if input.checkpoint.is_some() && topic.is_none() {
+            return Err(AppError::BadRequest(
+                "a checkpoint needs a project (or topic)".into(),
+            ));
+        }
         let path = self.resolve_topic_path(topic.as_deref());
         let visible = |p: &str| view.is_none_or(|v| v.can_read(p));
         let fp = fingerprint(&c.text);
@@ -1150,7 +1429,7 @@ impl App {
             });
             // The same fact already waiting: don't queue it twice.
             for p in self.idx().pending()? {
-                if fingerprint(&p.fact) == fp {
+                if p.meta.get("action").is_none() && fingerprint(&p.fact) == fp {
                     return Ok(MemOutcome::Queued {
                         pending_id: p.id,
                         similar,
@@ -1180,6 +1459,10 @@ impl App {
             .into_iter()
             .find(|r| r.status == "active" && visible(&r.path));
         if let Some(d) = dup {
+            // Saying it again confirms it is still true.
+            if !review && view.is_none_or(|v| v.can_write(&d.path)) {
+                self.confirm_locked(&d, &input.source)?;
+            }
             return Ok(MemOutcome::Duplicate { id: d.id });
         }
         if c.inference {
@@ -1192,6 +1475,22 @@ impl App {
             .into_iter()
             .filter(|r| r.status == "active")
             .collect();
+        // The same fact in slightly other words, same topic and kind.
+        let mine = stems(&c.text);
+        let near = rows
+            .iter()
+            .filter(|r| r.kind == c.kind && r.kind != "checkpoint")
+            .filter(|r| same_project(r.project.as_deref(), c.project.as_deref()))
+            .find(|r| near_duplicate(&c.text, &r.text));
+        if let Some(r) = near
+            && c.key.is_none()
+            && c.supersedes.is_none()
+        {
+            if !review {
+                self.confirm_locked(r, &input.source)?;
+            }
+            return Ok(MemOutcome::Duplicate { id: r.id.clone() });
+        }
         let target = match (&c.supersedes, &c.key) {
             (Some(id), _) => {
                 let t = rows.iter().find(|r| &r.id == id);
@@ -1211,15 +1510,15 @@ impl App {
             }
             (None, Some(k)) => rows
                 .iter()
-                .find(|r| {
+                .filter(|r| {
                     r.key.as_deref() == Some(k.as_str())
                         && same_project(r.project.as_deref(), c.project.as_deref())
                 })
+                .max_by_key(|r| r.seq)
                 .cloned(),
             (None, None) => None,
         };
         if target.is_none() && !checked && !review && conflict_prone(c.kind) {
-            let mine = stems(&c.text);
             let similar = rows
                 .iter()
                 .filter(|r| r.kind == c.kind)
@@ -1294,6 +1593,15 @@ impl App {
     }
 }
 
+/// `content` with line `n` (1-based) replaced.
+fn replace_line(content: &str, n: usize, line: &str) -> String {
+    let mut lines: Vec<&str> = content.split('\n').collect();
+    if let Some(l) = lines.get_mut(n - 1) {
+        *l = line;
+    }
+    lines.join("\n")
+}
+
 // ---------------------------------------------------------------- retrieval
 
 /// What `memory_overview` was asked for.
@@ -1306,6 +1614,8 @@ pub struct Fetch {
     pub budget: usize,
     pub limit: usize,
     pub history: bool,
+    /// One record with its provenance and replacement chain.
+    pub id: Option<String>,
 }
 
 fn today() -> String {
@@ -1339,7 +1649,12 @@ fn score(r: &Row, rel: f32, project_hit: bool) -> f32 {
     if project_hit {
         s += 15.0;
     }
-    let age = age_days(r.date.as_deref());
+    // A confirmation counts as fresh as a new write.
+    let last = match (&r.date, &r.confirmed) {
+        (Some(d), Some(c)) => Some(d.max(c).as_str()),
+        (d, c) => d.as_deref().or(c.as_deref()),
+    };
+    let age = age_days(last);
     if timeless(&r.kind) {
         s += 10.0;
     } else {
@@ -1565,6 +1880,9 @@ impl App {
     /// Ranked records for a topic, project and/or query, within the token budget.
     /// With a valid `since`, only what changed after it (`{}` when nothing did).
     pub fn memory_fetch(&self, v: &AiView, f: &Fetch) -> AResult<String> {
+        if let Some(id) = f.id.as_deref() {
+            return self.memory_provenance(v, id);
+        }
         let t = today();
         let topic_path = f
             .topic
@@ -1657,6 +1975,16 @@ impl App {
 
         // Full read.
         let qstems = f.query.as_deref().map(stems).filter(|q| !q.is_empty());
+        // The project's latest checkpoint opens a scoped read without a query:
+        // it is where the last session stopped.
+        let pinned = (scoped && qstems.is_none())
+            .then(|| {
+                rows.iter()
+                    .filter(|(r, st, _)| r.kind == "checkpoint" && st == "active")
+                    .max_by_key(|(r, ..)| r.seq)
+                    .map(|(r, ..)| r.id.clone())
+            })
+            .flatten();
         let mut ranked: Vec<(f32, &Row, &str)> = rows
             .iter()
             .filter(|(_, st, _)| f.history || st == "active")
@@ -1683,9 +2011,28 @@ impl App {
                 if st != "active" {
                     s -= 50.0;
                 }
+                if pinned.as_deref() == Some(r.id.as_str()) {
+                    s += 1000.0;
+                }
                 Some((s, r, st.as_str()))
             })
             .collect();
+        if ranked.is_empty()
+            && let Some(q) = f.query.as_deref()
+        {
+            // No word matched: notes found by meaning (when semantic search is on)
+            // lend their facts, most important first.
+            for p in self.semantic_memory_paths(v, q) {
+                ranked.extend(
+                    rows.iter()
+                        .filter(|(r, st, _)| r.path == p && (f.history || st == "active"))
+                        .map(|(r, st, hit)| (score(r, 0.0, *hit), r, st.as_str())),
+                );
+                if !ranked.is_empty() {
+                    break;
+                }
+            }
+        }
         ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.seq.cmp(&a.1.seq)));
         let header = scoped.then(|| self.rev(v, max, f)).transpose()?;
         if ranked.is_empty() {
@@ -1711,6 +2058,167 @@ impl App {
             let _ = write!(s, "\n+{skipped} more");
         }
         Ok(s)
+    }
+}
+
+/// Why an active record may no longer hold (None: it is fine).
+fn stale_reason(r: &Row, today: &str) -> Option<&'static str> {
+    if status_of(r, today) == "expired" {
+        return Some("expired");
+    }
+    let last = match (&r.date, &r.confirmed) {
+        (Some(d), Some(c)) => Some(d.max(c).as_str()),
+        (d, c) => d.as_deref().or(c.as_deref()),
+    };
+    let age = last.map(|d| age_days(Some(d)))?;
+    match r.kind.as_str() {
+        "temp" if age > 30.0 => Some("temporary, over 30 days old"),
+        "checkpoint" if age > 60.0 => Some("checkpoint over 60 days old"),
+        "wip" if age > 90.0 => Some("unfinished work, not confirmed for 90 days"),
+        k if !timeless(k) && k != "checkpoint" && age > 365.0 => Some("not confirmed for a year"),
+        _ => None,
+    }
+}
+
+impl App {
+    /// Active facts that may be out of date: expired, old temporary notes,
+    /// checkpoints and unfinished work, and facts unconfirmed for a year.
+    /// Rules, corrections, preferences and goals never go stale by age.
+    pub fn memory_stale(&self, view: Option<&AiView>, limit: usize) -> AResult<Vec<Value>> {
+        let t = today();
+        let mut out: Vec<(String, Value)> = self
+            .idx()
+            .memory_rows()?
+            .into_iter()
+            .filter(|r| r.status == "active" && view.is_none_or(|v| v.can_read(&r.path)))
+            .filter_map(|r| {
+                let why = stale_reason(&r, &t)?;
+                let when = r.confirmed.clone().or(r.date.clone()).unwrap_or_default();
+                Some((
+                    when,
+                    json!({"id": r.id, "path": r.path, "kind": r.kind, "text": r.text,
+                           "date": r.date, "confirmed": r.confirmed, "reason": why}),
+                ))
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(out.into_iter().take(limit).map(|x| x.1).collect())
+    }
+
+    /// Memory notes semantic search ranks for `q`, best first (empty when
+    /// semantic search is off or fails — the read then simply has no result).
+    fn semantic_memory_paths(&self, v: &AiView, q: &str) -> Vec<String> {
+        if !self.semantic_enabled() {
+            return Vec::new();
+        }
+        let prefix = self.idx().memory_prefix().trim_end_matches('/').to_string();
+        let query = format!("path:{prefix} {q}");
+        let mut out: Vec<String> = Vec::new();
+        if let Ok(r) = self.search(&query, 5, "semantic") {
+            for h in r.hits {
+                if h.semantic && v.can_read(&h.path) && !out.contains(&h.path) {
+                    out.push(h.path);
+                }
+            }
+        }
+        out
+    }
+
+    /// One record in full: where it is, who wrote it when, when it was last
+    /// confirmed, and what it replaced or was replaced by.
+    pub fn memory_provenance(&self, v: &AiView, id: &str) -> AResult<String> {
+        let id = id.trim().trim_start_matches('^');
+        let find = |id: &str| -> AResult<Option<(Row, Record)>> {
+            let Some(row) = self
+                .idx()
+                .memory_by_id(id)?
+                .into_iter()
+                .find(|r| v.can_read(&r.path))
+            else {
+                return Ok(None);
+            };
+            let rec = parse(&row.path, &row.raw).into_iter().next();
+            Ok(rec.map(|rec| (row, rec)))
+        };
+        let Some((row, rec)) = find(id)? else {
+            return Err(AppError::NotFound(format!("no memory ^{id}")));
+        };
+        let t = today();
+        let mut s = format!(
+            "^{} {} · {} · {}\n",
+            row.id,
+            row.kind,
+            status_of(&row, &t),
+            row.path
+        );
+        let mut meta = Vec::new();
+        match (&row.who, &row.date) {
+            (Some(w), Some(d)) => meta.push(format!("by {w} {d}")),
+            (None, Some(d)) => meta.push(d.clone()),
+            (Some(w), None) => meta.push(format!("by {w}")),
+            _ => meta.push("written by hand".into()),
+        }
+        if let Some(c) = &row.confirmed {
+            meta.push(format!("confirmed {c}"));
+        }
+        if let Some(k) = &row.key {
+            meta.push(format!("key={k}"));
+        }
+        if let Some(p) = &row.project {
+            meta.push(format!("project={p}"));
+        }
+        if let Some(u) = &row.until {
+            meta.push(format!("until {u}"));
+        }
+        if let Some(a) = rec.fields.iter().find(|f| f.starts_with("archived")) {
+            meta.push(a.clone());
+        }
+        let _ = writeln!(s, "{}\n{}", meta.join(" · "), row.text);
+        // Walk the chain both ways (bounded, and safe against loops).
+        let mut seen: HashSet<String> = HashSet::from([row.id.clone()]);
+        let mut next = rec.superseded_by.clone();
+        while let Some(n) = next.take() {
+            if !seen.insert(n.clone()) || seen.len() > 12 {
+                break;
+            }
+            match find(&n)? {
+                Some((r2, rec2)) => {
+                    let _ = writeln!(
+                        s,
+                        "replaced by ^{} ({}): {}",
+                        r2.id,
+                        r2.date.as_deref().unwrap_or("?"),
+                        r2.text
+                    );
+                    next = rec2.superseded_by;
+                }
+                None => break,
+            }
+        }
+        let mut prev = rec.supersedes.clone();
+        while let Some(p) = prev.take() {
+            if !seen.insert(p.clone()) || seen.len() > 12 {
+                break;
+            }
+            match find(&p)? {
+                Some((r2, rec2)) => {
+                    let _ = writeln!(
+                        s,
+                        "replaces ^{} ({}{}): {}",
+                        r2.id,
+                        r2.date.as_deref().unwrap_or("?"),
+                        r2.who
+                            .as_deref()
+                            .map(|w| format!(", {w}"))
+                            .unwrap_or_default(),
+                        r2.text
+                    );
+                    prev = rec2.supersedes;
+                }
+                None => break,
+            }
+        }
+        Ok(s.trim_end().to_string())
     }
 }
 

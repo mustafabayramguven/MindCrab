@@ -2,7 +2,7 @@
 //! activity feed, fact review, tasks, bases, memory hygiene and canvases.
 
 use crate::app::{AResult, App, AppError, WriteResult};
-use crate::scope::{Ignore, Scope};
+use crate::scope::{Ignore, Profile, Scope};
 use crate::store::{Activity, Connection, PendingFact, TaskRow};
 use crate::vault::Vault;
 use crate::{bases, note, review, tasks};
@@ -168,8 +168,7 @@ impl App {
         &self,
         name: &str,
         read_only: bool,
-        review: bool,
-        auto_capture: bool,
+        profile: Profile,
         folders: &[String],
     ) -> AResult<(i64, String)> {
         let name = clean_name(name)?;
@@ -177,9 +176,9 @@ impl App {
         let mut buf = [0u8; 24];
         getrandom::fill(&mut buf).map_err(|e| anyhow::anyhow!("random: {e}"))?;
         let token = format!("mcc_{}", hex::encode(buf));
-        let id =
-            self.idx()
-                .add_connection(&name, &token, read_only, review, auto_capture, &folders)?;
+        let id = self
+            .idx()
+            .add_connection(&name, &token, read_only, profile, &folders)?;
         Ok((id, token))
     }
 
@@ -188,16 +187,14 @@ impl App {
         id: i64,
         name: &str,
         read_only: bool,
-        review: bool,
-        auto_capture: bool,
+        profile: Profile,
         folders: &[String],
     ) -> AResult<()> {
         let ok = self.idx().update_connection(
             id,
             &clean_name(name)?,
             read_only,
-            review,
-            auto_capture,
+            profile,
             &clean_folders(folders)?,
         )?;
         if ok {
@@ -331,6 +328,29 @@ impl App {
             .map(String::from)
             .or(f.topic.clone());
         let m = |k: &str| f.meta.get(k).and_then(Value::as_str).map(String::from);
+        let result_for = |path: String| -> AResult<WriteResult> {
+            let hash = crate::index::hash(&self.vault.read(&path).unwrap_or_default());
+            Ok(WriteResult {
+                path,
+                hash,
+                created: false,
+            })
+        };
+        if m("action").as_deref() == Some("archive") {
+            let target = m("target").unwrap_or_default();
+            return match self.archive_record(
+                &target,
+                m("reason").as_deref(),
+                None,
+                Profile::Manual,
+                &f.source,
+            ) {
+                Ok(crate::memory::MemOutcome::Archived { path, .. }) => result_for(path),
+                Ok(_) => Err(AppError::Conflict("could not archive".into())),
+                // The fact is gone or changed: nothing to put back.
+                Err(e) => Err(e),
+            };
+        }
         let input = crate::memory::MemInput {
             fact: text,
             topic: topic.clone(),
@@ -345,6 +365,7 @@ impl App {
                 m("supersedes")
             },
             source: f.source.clone(),
+            ..Default::default()
         };
         let put_back = || {
             let _ = self.idx().add_pending_meta(
@@ -355,15 +376,11 @@ impl App {
                 &f.meta,
             );
         };
-        match self.remember_record(&input, None, false, true) {
-            Ok(crate::memory::MemOutcome::Saved { path, .. }) => {
-                let hash = crate::index::hash(&self.vault.read(&path)?);
-                Ok(WriteResult {
-                    path,
-                    hash,
-                    created: false,
-                })
-            }
+        match self.remember_record(&input, None, Profile::Manual, true) {
+            Ok(
+                crate::memory::MemOutcome::Saved { path, .. }
+                | crate::memory::MemOutcome::Archived { path, .. },
+            ) => result_for(path),
             Ok(crate::memory::MemOutcome::Duplicate { id }) => {
                 let path = self
                     .idx()
@@ -372,12 +389,7 @@ impl App {
                     .next()
                     .map(|r| r.path)
                     .unwrap_or_else(|| self.memory_topic_path(topic.as_deref()));
-                let hash = crate::index::hash(&self.vault.read(&path).unwrap_or_default());
-                Ok(WriteResult {
-                    path,
-                    hash,
-                    created: false,
-                })
+                result_for(path)
             }
             Ok(crate::memory::MemOutcome::Queued { .. }) => {
                 put_back();
@@ -549,7 +561,8 @@ impl App {
             .filter(|f| f.date.as_deref().is_some_and(|d| d < cutoff.as_str()))
             .take(50)
             .collect();
-        Ok(json!({"facts": all.len(), "duplicates": dups, "old": old}))
+        let stale = self.memory_stale(view, 50)?;
+        Ok(json!({"facts": all.len(), "duplicates": dups, "old": old, "stale": stale}))
     }
 
     /// Removes one exact line (e.g. a duplicate fact) from a note.
@@ -728,6 +741,7 @@ mod tests {
             read_only: true,
             review: false,
             auto_capture: false,
+            profile: Profile::Manual,
             folders: vec!["Projeler".into()],
         };
         let v = a.ai_view(s).unwrap();
@@ -857,7 +871,9 @@ mod tests {
             source: "mcp:x".into(),
             ..Default::default()
         };
-        let o = a.remember_record(&input, None, true, false).unwrap();
+        let o = a
+            .remember_record(&input, None, Profile::Review, false)
+            .unwrap();
         let crate::memory::MemOutcome::Queued { pending_id, .. } = o else {
             panic!("{o:?}")
         };
