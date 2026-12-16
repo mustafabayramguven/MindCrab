@@ -23,6 +23,7 @@ object WidgetUpdater {
         _tick.value = _tick.value + 1
         update(app, AgendaWidget())
         update(app, TodayWidget())
+        update(app, ProjectWidget())
     }
 
     private suspend fun update(context: Context, widget: GlanceAppWidget) {

@@ -3,19 +3,16 @@ package app.mindcrab.widget
 import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
 import androidx.glance.GlanceTheme
 import androidx.glance.action.Action
-import androidx.glance.action.actionParametersOf
 import androidx.glance.action.actionStartActivity
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.CheckBox
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.SizeMode
-import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.cornerRadius
 import androidx.glance.appwidget.lazy.LazyColumn
 import androidx.glance.appwidget.lazy.items
@@ -34,19 +31,24 @@ import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextDecoration
 import androidx.glance.text.TextStyle
-import app.mindcrab.core.TaskItem
 import app.mindcrab.ui.MainActivity
 
-/** "Bugün yapılacaklar": overdue and today's tasks, each ticked with one tap. */
+/**
+ * "Bugün yapılacaklar": overdue (optional) and today's tasks, each ticked with one tap,
+ * subtasks too. Options per widget: see [WidgetConfigActivity].
+ */
 class TodayWidget : GlanceAppWidget() {
 
     override val sizeMode: SizeMode = SizeMode.Exact
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val initial = WidgetSnapshot.load(context)
+        val app = context.applicationContext
+        val appWidgetId = appWidgetIdOf(app, id)
+        val initial = TaskListSnapshot.loadToday(app, appWidgetId)
         provideContent {
             MindCrabGlanceTheme {
-                TodayContent(rememberWidgetSnapshot(initial))
+                val snapshot = rememberWidgetData(initial) { TaskListSnapshot.loadToday(app, appWidgetId) }
+                TodayContent(snapshot, appWidgetId)
             }
         }
     }
@@ -54,36 +56,47 @@ class TodayWidget : GlanceAppWidget() {
 
 class TodayWidgetReceiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = TodayWidget()
+
+    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
+        super.onDeleted(context, appWidgetIds)
+        WidgetConfig.delete(context, appWidgetIds)
+    }
 }
 
-private data class TodayRowData(val task: TaskItem, val overdue: Boolean)
-
-/** Overdue first, then today's open tasks, then today's done ones (struck through). */
-private fun rows(snapshot: WidgetSnapshot): List<TodayRowData> =
-    snapshot.overdue.filter { !it.done }.map { TodayRowData(it, overdue = true) } +
-        snapshot.today.filter { !it.done }.map { TodayRowData(it, overdue = false) } +
-        snapshot.today.filter { it.done }.map { TodayRowData(it, overdue = false) }
-
 @Composable
-private fun TodayContent(snapshot: WidgetSnapshot) {
+private fun TodayContent(snapshot: TaskListSnapshot, appWidgetId: Int) {
     val openApp = actionStartActivity<MainActivity>()
-    WidgetSurface(onClick = openApp) {
+    val options = snapshot.options
+    val sizes = WidgetTextSizes.of(options)
+    WidgetSurface(onClick = openApp, translucent = options.translucent, compact = options.compact) {
         when (snapshot.kind) {
-            WidgetSnapshot.Kind.NotConfigured ->
+            TaskListSnapshot.Kind.NotConfigured ->
                 WidgetMessage("MindCrab'e bağlanmak için dokun", openApp)
-            WidgetSnapshot.Kind.Error ->
+            TaskListSnapshot.Kind.Error ->
                 WidgetMessage("Görevler okunamadı, açmak için dokun", openApp)
-            WidgetSnapshot.Kind.Ready -> {
-                val list = rows(snapshot)
-                val open = list.count { !it.task.done }
-                TodayHeader(open, openApp)
-                Spacer(GlanceModifier.height(6.dp))
-                if (list.isEmpty()) {
-                    WidgetMessage("Bugün için görev yok 🎉", openApp)
+            TaskListSnapshot.Kind.Ready -> {
+                TodayHeader(snapshot, sizes, appWidgetId, openApp)
+                Spacer(GlanceModifier.height(if (options.compact) 3.dp else 6.dp))
+                if (snapshot.entries.isEmpty()) {
+                    val empty = if (snapshot.total > 0) "Bugünün görevleri tamamlandı 🎉" else "Bugün için görev yok 🎉"
+                    WidgetMessage(empty, openApp)
                 } else {
                     LazyColumn(modifier = GlanceModifier.fillMaxSize()) {
-                        items(list) { row ->
-                            TodayRow(row, openApp)
+                        items(snapshot.entries) { entry ->
+                            when (entry) {
+                                is ListEntry.DayHeader -> Unit
+                                is ListEntry.Row ->
+                                    if (entry.indent == 0) {
+                                        TodayRow(entry, sizes, openApp)
+                                    } else {
+                                        SubtaskLine(
+                                            task = entry.task,
+                                            leading = (18 * entry.indent).dp,
+                                            sizes = sizes,
+                                            onClick = openApp,
+                                        )
+                                    }
+                            }
                         }
                     }
                 }
@@ -93,19 +106,20 @@ private fun TodayContent(snapshot: WidgetSnapshot) {
 }
 
 @Composable
-private fun TodayHeader(open: Int, onClick: Action) {
+private fun TodayHeader(snapshot: TaskListSnapshot, sizes: WidgetTextSizes, appWidgetId: Int, onClick: Action) {
     val colors = GlanceTheme.colors
+    val open = snapshot.open
     Row(
-        modifier = GlanceModifier.fillMaxWidth().clickable(onClick),
+        modifier = GlanceModifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = "Bugün yapılacaklar",
-            modifier = GlanceModifier.defaultWeight(),
+            modifier = GlanceModifier.defaultWeight().clickable(onClick),
             maxLines = 1,
             style = TextStyle(
                 color = colors.onSurface,
-                fontSize = 16.sp,
+                fontSize = sizes.header,
                 fontWeight = FontWeight.Medium,
             ),
         )
@@ -113,7 +127,8 @@ private fun TodayHeader(open: Int, onClick: Action) {
             modifier = GlanceModifier
                 .cornerRadius(12.dp)
                 .background(if (open > 0) colors.primaryContainer else colors.surfaceVariant)
-                .padding(horizontal = 10.dp, vertical = 3.dp),
+                .padding(horizontal = 10.dp, vertical = 3.dp)
+                .clickable(onClick),
             contentAlignment = Alignment.Center,
         ) {
             Text(
@@ -121,32 +136,26 @@ private fun TodayHeader(open: Int, onClick: Action) {
                 maxLines = 1,
                 style = TextStyle(
                     color = if (open > 0) colors.onPrimaryContainer else colors.onSurfaceVariant,
-                    fontSize = 12.sp,
+                    fontSize = sizes.meta,
                     fontWeight = FontWeight.Medium,
                 ),
             )
         }
+        LegacySettingsButton(appWidgetId, sizes)
     }
 }
 
 @Composable
-private fun TodayRow(row: TodayRowData, openApp: Action) {
+private fun TodayRow(row: ListEntry.Row, sizes: WidgetTextSizes, openApp: Action) {
     val colors = GlanceTheme.colors
     val task = row.task
-    val toggle = actionRunCallback<ToggleTaskAction>(
-        actionParametersOf(
-            ToggleTaskAction.PathKey to task.path,
-            ToggleTaskAction.LineKey to task.line.toInt(),
-            ToggleTaskAction.RawKey to task.raw,
-        ),
-    )
     Row(
         modifier = GlanceModifier.fillMaxWidth().padding(vertical = 1.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         CheckBox(
             checked = task.done,
-            onCheckedChange = toggle,
+            onCheckedChange = toggleTaskAction(task),
         )
         Column(
             modifier = GlanceModifier
@@ -159,7 +168,7 @@ private fun TodayRow(row: TodayRowData, openApp: Action) {
                 maxLines = 2,
                 style = TextStyle(
                     color = if (task.done) colors.onSurfaceVariant else colors.onSurface,
-                    fontSize = 14.sp,
+                    fontSize = sizes.body,
                     textDecoration = if (task.done) TextDecoration.LineThrough else TextDecoration.None,
                 ),
             )
@@ -173,11 +182,12 @@ private fun TodayRow(row: TodayRowData, openApp: Action) {
                     maxLines = 1,
                     style = TextStyle(
                         color = if (row.overdue) colors.error else colors.onSurfaceVariant,
-                        fontSize = 11.sp,
+                        fontSize = sizes.small,
                         fontWeight = if (row.overdue) FontWeight.Medium else FontWeight.Normal,
                     ),
                 )
             }
         }
+        SubtaskCountText(task, sizes)
     }
 }

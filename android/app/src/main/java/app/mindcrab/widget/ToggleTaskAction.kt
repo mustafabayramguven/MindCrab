@@ -12,7 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * Ticks or unticks a task from the "Bugün yapılacaklar" widget. The core applies it on
+ * Ticks or unticks a task (or a subtask) from a MindCrab widget. The core applies it on
  * the device at once and sends it if the server can be reached; otherwise it is queued
  * and sent once a network is back.
  */

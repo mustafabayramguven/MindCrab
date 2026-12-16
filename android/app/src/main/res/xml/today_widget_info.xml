@@ -8,4 +8,6 @@
     android:targetCellHeight="2"
     android:resizeMode="horizontal|vertical"
     android:widgetCategory="home_screen"
-    android:updatePeriodMillis="0" />
+    android:updatePeriodMillis="0"
+    android:configure="app.mindcrab.widget.WidgetConfigActivity"
+    android:widgetFeatures="reconfigurable|configuration_optional" />

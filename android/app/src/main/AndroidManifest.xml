@@ -37,6 +37,28 @@
             </intent-filter>
         </activity>
 
+        <!-- Widget options: opened by the launcher when a widget is placed or reconfigured. -->
+        <activity
+            android:name=".widget.WidgetConfigActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="@string/widget_config_label"
+            android:taskAffinity="">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
+
+        <!-- "+" on the big-task widget: a small card over the home screen. -->
+        <activity
+            android:name=".widget.AddSubtaskActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:label="@string/add_subtask_label"
+            android:taskAffinity=""
+            android:theme="@style/Theme.MindCrab.Translucent"
+            android:windowSoftInputMode="adjustResize|stateVisible" />
+
         <receiver
             android:name=".widget.AgendaWidgetReceiver"
             android:exported="true"
@@ -59,6 +81,18 @@
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/today_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.ProjectWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_project">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/project_widget_info" />
         </receiver>
 
         <!-- Time zone or clock changes move "today": redraw the widgets (no network). -->

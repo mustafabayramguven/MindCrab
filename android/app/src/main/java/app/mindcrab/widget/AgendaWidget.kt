@@ -3,7 +3,6 @@ package app.mindcrab.widget
 import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
 import androidx.glance.GlanceTheme
@@ -36,16 +35,22 @@ import androidx.glance.text.TextStyle
 import app.mindcrab.core.TaskItem
 import app.mindcrab.ui.MainActivity
 
-/** "Günlük ajanda": today's date and today's tasks as a timeline, read from the device copy. */
+/**
+ * "Günlük ajanda": today (or the next 3 / 7 days) as a timeline, read from the device copy.
+ * Options per widget: see [WidgetConfigActivity].
+ */
 class AgendaWidget : GlanceAppWidget() {
 
     override val sizeMode: SizeMode = SizeMode.Exact
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val initial = WidgetSnapshot.load(context)
+        val app = context.applicationContext
+        val appWidgetId = appWidgetIdOf(app, id)
+        val initial = TaskListSnapshot.loadAgenda(app, appWidgetId)
         provideContent {
             MindCrabGlanceTheme {
-                AgendaContent(rememberWidgetSnapshot(initial))
+                val snapshot = rememberWidgetData(initial) { TaskListSnapshot.loadAgenda(app, appWidgetId) }
+                AgendaContent(snapshot, appWidgetId)
             }
         }
     }
@@ -53,27 +58,53 @@ class AgendaWidget : GlanceAppWidget() {
 
 class AgendaWidgetReceiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = AgendaWidget()
+
+    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
+        super.onDeleted(context, appWidgetIds)
+        WidgetConfig.delete(context, appWidgetIds)
+    }
 }
 
 @Composable
-private fun AgendaContent(snapshot: WidgetSnapshot) {
+private fun AgendaContent(snapshot: TaskListSnapshot, appWidgetId: Int) {
     val openApp = actionStartActivity<MainActivity>()
-    WidgetSurface(onClick = openApp) {
+    val options = snapshot.options
+    val sizes = WidgetTextSizes.of(options)
+    WidgetSurface(onClick = openApp, translucent = options.translucent, compact = options.compact) {
         when (snapshot.kind) {
-            WidgetSnapshot.Kind.NotConfigured ->
+            TaskListSnapshot.Kind.NotConfigured ->
                 WidgetMessage("MindCrab'e bağlanmak için dokun", openApp)
-            WidgetSnapshot.Kind.Error ->
+            TaskListSnapshot.Kind.Error ->
                 WidgetMessage("Görevler okunamadı, açmak için dokun", openApp)
-            WidgetSnapshot.Kind.Ready -> {
-                AgendaHeader(snapshot, openApp)
-                Spacer(GlanceModifier.height(8.dp))
-                if (snapshot.today.isEmpty()) {
-                    WidgetMessage("Bugün için görev yok", openApp)
+            TaskListSnapshot.Kind.Ready -> {
+                AgendaHeader(snapshot, sizes, appWidgetId, openApp)
+                Spacer(GlanceModifier.height(if (options.compact) 4.dp else 8.dp))
+                if (snapshot.entries.isEmpty()) {
+                    val empty = when (options.range) {
+                        WidgetRange.ThreeDays -> "Önümüzdeki 3 günde görev yok"
+                        WidgetRange.Week -> "Önümüzdeki 7 günde görev yok"
+                        else -> "Bugün için görev yok"
+                    }
+                    WidgetMessage(empty, openApp)
                 } else {
                     val wide = LocalSize.current.width >= 220.dp
                     LazyColumn(modifier = GlanceModifier.fillMaxSize()) {
-                        items(snapshot.today) { task ->
-                            AgendaRow(task, showNote = wide, onClick = openApp)
+                        items(snapshot.entries) { entry ->
+                            when (entry) {
+                                is ListEntry.DayHeader -> AgendaDayHeader(entry, sizes)
+                                is ListEntry.Row ->
+                                    if (entry.indent == 0) {
+                                        AgendaRow(entry.task, showNote = wide, sizes = sizes, onClick = openApp)
+                                    } else {
+                                        // Under the text column: time (46) + marker (4) + gap (10).
+                                        SubtaskLine(
+                                            task = entry.task,
+                                            leading = 52.dp + (14 * (entry.indent - 1)).dp,
+                                            sizes = sizes,
+                                            onClick = openApp,
+                                        )
+                                    }
+                            }
                         }
                     }
                 }
@@ -83,52 +114,77 @@ private fun AgendaContent(snapshot: WidgetSnapshot) {
 }
 
 @Composable
-private fun AgendaHeader(snapshot: WidgetSnapshot, onClick: Action) {
-    val total = snapshot.today.size
-    val done = snapshot.today.count { it.done }
-    Column(modifier = GlanceModifier.fillMaxWidth().clickable(onClick)) {
-        Text(
-            text = turkishLongDate(snapshot.date),
-            maxLines = 1,
-            style = TextStyle(
-                color = GlanceTheme.colors.onSurface,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Medium,
-            ),
-        )
-        val summary = when {
-            total == 0 -> "Plan boş"
-            done == total -> "Hepsi tamamlandı"
-            else -> "$done/$total tamamlandı"
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
+private fun AgendaHeader(snapshot: TaskListSnapshot, sizes: WidgetTextSizes, appWidgetId: Int, onClick: Action) {
+    val total = snapshot.total
+    val done = snapshot.done
+    Row(
+        modifier = GlanceModifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = GlanceModifier.defaultWeight().clickable(onClick)) {
             Text(
-                text = summary,
+                text = turkishLongDate(snapshot.day),
                 maxLines = 1,
-                style = TextStyle(color = GlanceTheme.colors.onSurfaceVariant, fontSize = 12.sp),
+                style = TextStyle(
+                    color = GlanceTheme.colors.onSurface,
+                    fontSize = sizes.header,
+                    fontWeight = FontWeight.Medium,
+                ),
             )
-            if (snapshot.overdue.isNotEmpty()) {
+            val progress = when {
+                total == 0 -> "Plan boş"
+                done == total -> "Hepsi tamamlandı"
+                else -> "$done/$total tamamlandı"
+            }
+            val summary = when (snapshot.options.range) {
+                WidgetRange.ThreeDays -> "3 gün · $progress"
+                WidgetRange.Week -> "7 gün · $progress"
+                else -> progress
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = "  ·  ${snapshot.overdue.size} gecikmiş",
+                    text = summary,
                     maxLines = 1,
-                    style = TextStyle(
-                        color = GlanceTheme.colors.error,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                    ),
+                    style = TextStyle(color = GlanceTheme.colors.onSurfaceVariant, fontSize = sizes.meta),
                 )
+                if (snapshot.overdueCount > 0) {
+                    Text(
+                        text = "  ·  ${snapshot.overdueCount} gecikmiş",
+                        maxLines = 1,
+                        style = TextStyle(
+                            color = GlanceTheme.colors.error,
+                            fontSize = sizes.meta,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                    )
+                }
             }
         }
+        LegacySettingsButton(appWidgetId, sizes)
     }
 }
 
 @Composable
-private fun AgendaRow(task: TaskItem, showNote: Boolean, onClick: Action) {
+private fun AgendaDayHeader(header: ListEntry.DayHeader, sizes: WidgetTextSizes) {
+    Text(
+        text = header.label,
+        modifier = GlanceModifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp),
+        maxLines = 1,
+        style = TextStyle(
+            color = GlanceTheme.colors.primary,
+            fontSize = sizes.meta,
+            fontWeight = FontWeight.Bold,
+        ),
+    )
+}
+
+@Composable
+private fun AgendaRow(task: TaskItem, showNote: Boolean, sizes: WidgetTextSizes, onClick: Action) {
     val colors = GlanceTheme.colors
     Row(
         modifier = GlanceModifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp)
+            .padding(vertical = if (sizes == WidgetTextSizes.Compact) 2.dp else 4.dp)
             .clickable(onClick),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -139,7 +195,7 @@ private fun AgendaRow(task: TaskItem, showNote: Boolean, onClick: Action) {
             maxLines = 1,
             style = TextStyle(
                 color = if (task.done) colors.onSurfaceVariant else colors.primary,
-                fontSize = 13.sp,
+                fontSize = sizes.meta,
                 fontWeight = FontWeight.Medium,
             ),
         )
@@ -147,7 +203,7 @@ private fun AgendaRow(task: TaskItem, showNote: Boolean, onClick: Action) {
         Box(
             modifier = GlanceModifier
                 .width(4.dp)
-                .height(30.dp)
+                .height(if (sizes == WidgetTextSizes.Compact) 24.dp else 30.dp)
                 .cornerRadius(2.dp)
                 .background(if (task.done) colors.outline else colors.primary),
         ) {}
@@ -158,7 +214,7 @@ private fun AgendaRow(task: TaskItem, showNote: Boolean, onClick: Action) {
                 maxLines = 2,
                 style = TextStyle(
                     color = if (task.done) colors.onSurfaceVariant else colors.onSurface,
-                    fontSize = 14.sp,
+                    fontSize = sizes.body,
                     textDecoration = if (task.done) TextDecoration.LineThrough else TextDecoration.None,
                 ),
             )
@@ -166,9 +222,10 @@ private fun AgendaRow(task: TaskItem, showNote: Boolean, onClick: Action) {
                 Text(
                     text = task.noteTitle,
                     maxLines = 1,
-                    style = TextStyle(color = colors.onSurfaceVariant, fontSize = 11.sp),
+                    style = TextStyle(color = colors.onSurfaceVariant, fontSize = sizes.small),
                 )
             }
         }
+        SubtaskCountText(task, sizes)
     }
 }
