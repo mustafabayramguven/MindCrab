@@ -150,6 +150,64 @@ fn glob_to_regex(pat: &str) -> Option<Regex> {
     Regex::new(&format!("(?i){prefix}{re}{suffix}")).ok()
 }
 
+/// How much an AI connection may do with memory on its own.
+///
+/// | profile    | saves on its own | new facts | replace (key/supersedes) | archive | guesses, contradictions |
+/// |------------|------------------|-----------|--------------------------|---------|-------------------------|
+/// | manual     | no (when asked)  | direct    | direct                   | direct  | review                  |
+/// | review     | no (when asked)  | review    | review                   | review  | review                  |
+/// | smart      | yes              | direct    | direct                   | review  | review                  |
+/// | autonomous | yes              | direct    | direct                   | direct  | review                  |
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Profile {
+    #[default]
+    Manual,
+    Review,
+    Smart,
+    Autonomous,
+}
+
+impl Profile {
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s.trim().to_ascii_lowercase().as_str() {
+            "manual" | "manuel" => Profile::Manual,
+            "review" | "onay" => Profile::Review,
+            "smart" | "akilli" | "akıllı" => Profile::Smart,
+            "autonomous" | "auto" | "otonom" => Profile::Autonomous,
+            _ => return None,
+        })
+    }
+
+    /// The profile older settings (two switches) stand for.
+    pub fn from_flags(review: bool, auto_capture: bool) -> Self {
+        match (review, auto_capture) {
+            (true, _) => Profile::Review,
+            (false, true) => Profile::Smart,
+            _ => Profile::Manual,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Profile::Manual => "manual",
+            Profile::Review => "review",
+            Profile::Smart => "smart",
+            Profile::Autonomous => "autonomous",
+        }
+    }
+
+    /// The AI is told it may save facts without being asked.
+    pub fn captures(self) -> bool {
+        matches!(self, Profile::Smart | Profile::Autonomous)
+    }
+
+    /// The AI may archive facts without the user's approval.
+    pub fn archives(self) -> bool {
+        matches!(self, Profile::Manual | Profile::Autonomous)
+    }
+}
+
 /// Permissions of one MCP connection.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Scope {
@@ -161,6 +219,9 @@ pub struct Scope {
     /// The AI is told it may save important facts on its own (off: only when asked).
     #[serde(default)]
     pub auto_capture: bool,
+    /// Memory automation profile; `review` and `auto_capture` follow from it.
+    #[serde(default)]
+    pub profile: Profile,
     /// Allowed folders (empty = whole vault).
     pub folders: Vec<String>,
 }
@@ -172,12 +233,16 @@ impl Scope {
             read_only,
             review,
             auto_capture: false,
+            profile: Profile::from_flags(review, false),
             folders: Vec::new(),
         }
     }
 
-    pub fn with_auto_capture(mut self, on: bool) -> Self {
-        self.auto_capture = on;
+    /// Sets the profile and the switches that follow from it.
+    pub fn with_profile(mut self, p: Profile) -> Self {
+        self.profile = p;
+        self.review = p == Profile::Review;
+        self.auto_capture = p.captures();
         self
     }
 
@@ -279,6 +344,7 @@ mod tests {
             read_only: false,
             review: false,
             auto_capture: false,
+            profile: Profile::Manual,
             folders: vec!["Projeler".into()],
         };
         assert!(s.folder_allowed("Projeler/a.md"));

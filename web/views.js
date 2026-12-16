@@ -223,7 +223,8 @@ export function createViews(h) {
     let facts = [], rev = null;
     try { [{ facts }, rev] = await Promise.all([api("GET", "/api/pending"), api("GET", "/api/memory-review")]); } catch (e) { if (live()) fail(e); return; }
     if (!live()) return;
-    const why = (m) => m.reason === "conflict" ? t("rev.conflict", { id: m.similar }) : m.reason === "inference" ? t("rev.inference") : "";
+    const why = (m) => m.action === "archive" ? t("rev.archiveQ", { id: m.target }) + (m.reason ? " — " + m.reason : "")
+      : m.reason === "conflict" ? t("rev.conflict", { id: m.similar }) : m.reason === "inference" ? t("rev.inference") : "";
     const factCard = (f) => { const m = f.meta || {}; return `<div class="review-card" data-id="${f.id}">
       <textarea rows="2">${esc(f.fact)}</textarea>
       <div class="meta"><span class="badge ai">${esc(f.source.replace(/^mcp:/, ""))}</span><span>${esc(fmtTime(f.ts))}</span>
@@ -232,7 +233,7 @@ export function createViews(h) {
         ${f.tags.map((x) => `<span class="pill">#${esc(x)}</span>`).join("")}</div>
       ${why(m) ? `<p class="body-small muted">${esc(why(m))}</p>` : ""}
       <div class="acts"><button class="btn text" data-r="reject">${I("close")}${esc(t("rev.reject"))}</button>
-        ${m.similar ? `<button class="btn tonal" data-r="replace">${I("compare_arrows")}${esc(t("rev.replace"))}</button>` : ""}
+        ${m.similar && m.action !== "archive" ? `<button class="btn tonal" data-r="replace">${I("compare_arrows")}${esc(t("rev.replace"))}</button>` : ""}
         <button class="btn filled" data-r="approve">${I("check")}${esc(t("rev.approve"))}</button></div></div>`; };
     const factBox = (f) => `<div class="fact">${esc(f.text)}<small>${esc(f.path)}:${f.line}${f.date ? " · " + esc(f.date) : ""}</small></div>`;
     const dups = rev.duplicates || [];
@@ -244,6 +245,10 @@ export function createViews(h) {
       ${dups.length ? dups.map((d, i) => `<div class="review-card" data-dup="${i}">
           <div class="dup">${factBox(d.a)}<button class="btn text" data-del="a">${I("delete")}</button>${factBox(d.b)}<button class="btn text" data-del="b">${I("delete")}</button></div>
           <div class="meta">≈ ${Math.round(d.score * 100)}%</div></div>`).join("") : `<p class="page-empty">${esc(t("rev.dupsEmpty"))}</p>`}
+      ${(rev.stale || []).length ? `<h3>${esc(t("rev.stale"))} <span class="count">${rev.stale.length}</span></h3>
+        ${rev.stale.map((f) => `<div class="review-card" data-mem="${esc(f.id)}"><div class="fact">${esc(f.text)}<small>${esc(f.path)} · ${esc(f.kind)} · ${esc(f.reason)}</small></div>
+          <div class="acts"><button class="btn text" data-m="archive">${I("delete_sweep")}${esc(t("rev.archive"))}</button>
+          <button class="btn tonal" data-m="confirm">${I("check")}${esc(t("rev.keep"))}</button></div></div>`).join("")}` : ""}
       ${(rev.old || []).length ? `<h3>${esc(t("rev.old"))} <span class="count">${rev.old.length}</span></h3>
         <div class="task-list">${rev.old.map((f) => `<a class="panel-item" href="#/n/${encPath(f.path)}"><span class="t">${esc(f.text)}</span><span class="c">${esc(f.path)} · ${esc(f.date)}</span></a>`).join("")}</div>` : ""}`;
     page().onclick = async (e) => {
@@ -257,6 +262,13 @@ export function createViews(h) {
           } else { await api("POST", `/api/pending/${id}/reject`); toast(t("rev.rejected")); }
         } catch (er) { fail(er); }
         h.loadTree();
+        if (onPage("review")) showReview();
+        return;
+      }
+      const mb = e.target.closest("[data-m]");
+      if (mb) {
+        const id = mb.closest("[data-mem]").dataset.mem;
+        try { await api("POST", `/api/memory/${encodeURIComponent(id)}/${mb.dataset.m}`); toast(t(mb.dataset.m === "archive" ? "rev.archived" : "rev.kept")); } catch (er) { fail(er); }
         if (onPage("review")) showReview();
         return;
       }
@@ -292,7 +304,7 @@ export function createViews(h) {
       const { connections } = await api("GET", "/api/connections");
       box.innerHTML = connections.length ? connections.map((c) => `<div class="conn-item" data-id="${c.id}">
           ${I(c.read_only ? "visibility" : "smart_toy")}
-          <div class="ci"><b>${esc(c.name)}</b><span>${esc(c.folders.length ? c.folders.join(", ") : "—")} · ${c.read_only ? esc(t("conn.readOnly")) + " · " : ""}${c.review ? esc(t("conn.review")) + " · " : ""}${c.auto_capture ? esc(t("conn.auto")) + " · " : ""}${esc(c.last_used ? t("settings.connUsed", { t: fmtTime(c.last_used) }) : t("settings.connNever"))} · ${esc(c.token_hint)}</span></div>
+          <div class="ci"><b>${esc(c.name)}</b><span>${esc(c.folders.length ? c.folders.join(", ") : "—")} · ${c.read_only ? esc(t("conn.readOnly")) + " · " : ""}${esc(t("conn.p." + (c.profile || "manual")))} · ${esc(c.last_used ? t("settings.connUsed", { t: fmtTime(c.last_used) }) : t("settings.connNever"))} · ${esc(c.token_hint)}</span></div>
           <button class="icon-btn small" data-c="edit">${I("edit")}</button>
           <button class="icon-btn small" data-c="del">${I("delete")}</button></div>`).join("")
         : `<p class="body-small muted">${esc(t("settings.connNone"))}</p>`;
@@ -319,8 +331,11 @@ export function createViews(h) {
     $("#conn-name").value = c?.name || "";
     $("#conn-folders").value = c?.folders.join(", ") || "";
     $("#conn-readonly").checked = !!c?.read_only;
-    $("#conn-review").checked = !!c?.review;
-    $("#conn-auto").checked = !!c?.auto_capture;
+    const sel = $("#conn-profile");
+    sel.value = c?.profile || "manual";
+    const hint = () => ($("#conn-profile-hint").textContent = t("conn.h." + sel.value));
+    sel.onchange = hint;
+    hint();
     clearToken();
     $("#conn-ok").hidden = false;
     let created = false, busy = false;
@@ -334,8 +349,7 @@ export function createViews(h) {
         name: $("#conn-name").value,
         folders: $("#conn-folders").value.split(",").map((x) => x.trim()).filter(Boolean),
         read_only: $("#conn-readonly").checked,
-        review: $("#conn-review").checked,
-        auto_capture: $("#conn-auto").checked,
+        profile: $("#conn-profile").value,
       };
       try {
         if (c) { await api("PUT", `/api/connections/${c.id}`, body); d.close(); }

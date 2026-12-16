@@ -13,6 +13,9 @@ pub struct Fact {
     /// Fact text without the bullet and the "— _date, source_" stamp.
     pub text: String,
     pub date: Option<String>,
+    /// Memory record id (`^…`).
+    #[serde(default)]
+    pub id: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -34,6 +37,7 @@ pub fn facts(path: &str, content: &str) -> Vec<Fact> {
             raw: r.raw,
             text: r.text,
             date: r.date,
+            id: r.id,
         })
         .collect()
 }
@@ -78,23 +82,47 @@ fn overlap(x: &HashSet<String>, y: &HashSet<String>) -> f32 {
     inter / (x.len().min(y.len()) as f32).max(1.0) * 0.6 + inter / (x.union(y).count() as f32) * 0.4
 }
 
+/// A word shared by more facts than this doesn't make two facts candidates
+/// (it would pair almost everything); they still pair through rarer words.
+const MAX_BUCKET: usize = 200;
+
 pub fn duplicates(all: &[Fact], threshold: f32, limit: usize) -> Vec<Duplicate> {
     // Word sets once per fact, not once per pair.
     let sets: Vec<HashSet<String>> = all.iter().map(|f| words(&f.text)).collect();
-    let mut out = Vec::new();
-    for i in 0..all.len() {
-        for j in i + 1..all.len() {
-            let s = overlap(&sets[i], &sets[j]);
-            if s >= threshold {
-                out.push(Duplicate {
-                    a: all[i].clone(),
-                    b: all[j].clone(),
-                    score: s,
-                });
+    // Only facts that share a word are compared (no all-pairs pass).
+    let mut buckets: std::collections::HashMap<&str, Vec<usize>> = Default::default();
+    for (i, set) in sets.iter().enumerate() {
+        for w in set {
+            buckets.entry(w.as_str()).or_default().push(i);
+        }
+    }
+    let mut pairs: HashSet<(usize, usize)> = HashSet::new();
+    for ids in buckets
+        .values()
+        .filter(|b| b.len() > 1 && b.len() <= MAX_BUCKET)
+    {
+        for (k, &i) in ids.iter().enumerate() {
+            for &j in &ids[k + 1..] {
+                pairs.insert((i, j));
             }
         }
     }
-    out.sort_by(|a, b| b.score.total_cmp(&a.score));
+    let mut out = Vec::new();
+    for (i, j) in pairs {
+        let s = overlap(&sets[i], &sets[j]);
+        if s >= threshold {
+            out.push(Duplicate {
+                a: all[i].clone(),
+                b: all[j].clone(),
+                score: s,
+            });
+        }
+    }
+    out.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| (&a.a.path, a.a.line, a.b.line).cmp(&(&b.a.path, b.a.line, b.b.line)))
+    });
     out.truncate(limit);
     out
 }

@@ -31,7 +31,8 @@ const CAPTURE_ASKED: &str = "Use remember when the user asks you to keep somethi
 
 const CAPTURE_AUTO: &str = "Save lasting facts with remember on your own: the user's rules, corrections, preferences, \
 decisions, goals, key setup and unfinished work (set kind; key if the value may change). \
-Not chit-chat, one-off questions or secrets; a guess only as kind inference. ";
+Not chit-chat, one-off questions or secrets; a guess only as kind inference. \
+After a milestone, a decision, or when work stays unfinished, save one checkpoint (remember with checkpoint) — not after every chat. ";
 
 /// Server instructions for a connection.
 pub fn instructions(scope: &Scope) -> String {
@@ -39,7 +40,7 @@ pub fn instructions(scope: &Scope) -> String {
         "CAPTURE",
         if scope.read_only {
             ""
-        } else if scope.auto_capture {
+        } else if scope.profile.captures() {
             CAPTURE_AUTO
         } else {
             CAPTURE_ASKED
@@ -249,6 +250,7 @@ fn build_tool_defs(read_only: bool) -> Vec<Value> {
                     "budget": {"type": "integer", "minimum": 50, "maximum": 4000},
                     "limit": {"type": "integer", "minimum": 1, "maximum": 50},
                     "history": {"type": "boolean", "description": "Include replaced and expired facts"},
+                    "id": {"type": "string", "description": "One fact with its source and history"},
                     "compact": {"type": "boolean", "default": true}
                 }),
                 &[],
@@ -409,7 +411,7 @@ fn build_tool_defs(read_only: bool) -> Vec<Value> {
     }
     tools.extend([
         tool("remember", "Remember a fact",
-            "Saves one durable fact (one sentence) in Memory/<topic>.md; reuse a topic from memory_overview. With key or supersedes it replaces the earlier fact (kept under History). Repeats are not stored twice. On some connections facts wait for the user's approval.",
+            "Saves one durable fact (one sentence) in Memory/<topic>.md; reuse a topic from memory_overview. With key or supersedes it replaces the earlier fact (kept under History); saying a fact again confirms it. checkpoint {done,next,open,refs} keeps one short status per project. archive: id moves a fact under History (fact = reason). Some connections need the user's approval.",
             schema(json!({
                 "fact": {"type": "string"},
                 "topic": {"type": "string", "description": "Topic note name, e.g. 'Preferences', 'Servers', 'People'. Default: Inbox"},
@@ -418,7 +420,13 @@ fn build_tool_defs(read_only: bool) -> Vec<Value> {
                 "key": {"type": "string", "description": "e.g. 'operating_system'"},
                 "project": {"type": "string"},
                 "supersedes": {"type": "string", "description": "id of the fact it replaces"},
-                "until": {"type": "string", "description": "YYYY-MM-DD"}
+                "until": {"type": "string", "description": "YYYY-MM-DD"},
+                "checkpoint": {"type": "object", "properties": {
+                    "done": {"type": "string"}, "next": {"type": "string"},
+                    "open": {"type": "array", "items": {"type": "string"}},
+                    "refs": {"type": "array", "items": {"type": "string"}, "description": "Note paths"}
+                }},
+                "archive": {"type": "string", "description": "id of a fact to archive"}
             }), &["fact"]), false, false),
         tool("write_note", "Write note",
             "Creates a note or replaces its whole content. Prefer edit_note/append_to_note for changes to existing notes. Folders are created automatically.",
@@ -638,8 +646,9 @@ pub fn call_tool(app: &App, session: &Session, name: &str, a: &Value) -> Result<
                     .unwrap_or(app.settings.memory_limit)
                     .clamp(1, 50),
                 history: a.get("history").and_then(Value::as_bool).unwrap_or(false),
+                id: s(a, "id").map(String::from),
             };
-            if f.topic.is_some() || f.project.is_some() || f.query.is_some() {
+            if f.topic.is_some() || f.project.is_some() || f.query.is_some() || f.id.is_some() {
                 return app.memory_fetch(&v, &f);
             }
             if a.get("compact").and_then(Value::as_bool).unwrap_or(true) {
@@ -1078,36 +1087,41 @@ pub fn call_tool(app: &App, session: &Session, name: &str, a: &Value) -> Result<
         "memory_review" => {
             let r = app.memory_review(Some(&v))?;
             let _ = writeln!(out, "{} facts in the memory folder.", r["facts"]);
+            let fact = |f: &Value| {
+                let id = f["id"].as_str().unwrap_or("");
+                format!(
+                    "^{id} {}:{} «{}»",
+                    f["path"].as_str().unwrap_or(""),
+                    f["line"],
+                    f["text"].as_str().unwrap_or("")
+                )
+            };
             let dups = r["duplicates"].as_array().cloned().unwrap_or_default();
             if dups.is_empty() {
                 out.push_str("No repeated facts found.\n");
             } else {
-                out.push_str("\n## Possible repeats (merge with edit_note, keep the newer/more precise one)\n");
+                out.push_str("\n## Possible repeats (keep the newer/more precise one; archive the other with remember{archive:id})\n");
                 for d in dups.iter().take(25) {
                     let _ = writeln!(
                         out,
-                        "- {}:{} «{}»\n  {}:{} «{}» (similarity {:.2})",
-                        d["a"]["path"].as_str().unwrap_or(""),
-                        d["a"]["line"],
-                        d["a"]["text"].as_str().unwrap_or(""),
-                        d["b"]["path"].as_str().unwrap_or(""),
-                        d["b"]["line"],
-                        d["b"]["text"].as_str().unwrap_or(""),
+                        "- {}\n  {} (similarity {:.2})",
+                        fact(&d["a"]),
+                        fact(&d["b"]),
                         d["score"].as_f64().unwrap_or(0.0)
                     );
                 }
             }
-            let old = r["old"].as_array().cloned().unwrap_or_default();
-            if !old.is_empty() {
-                out.push_str("\n## Older than 6 months (may be outdated — confirm with the user before changing)\n");
-                for f in old.iter().take(25) {
+            let stale = r["stale"].as_array().cloned().unwrap_or_default();
+            if !stale.is_empty() {
+                out.push_str("\n## May be out of date (ask the user; remember the same fact again to confirm it, or archive it)\n");
+                for f in stale.iter().take(25) {
                     let _ = writeln!(
                         out,
-                        "- {}:{} «{}» ({})",
-                        f["path"].as_str().unwrap_or(""),
-                        f["line"],
+                        "- ^{} {} «{}» ({})",
+                        f["id"].as_str().unwrap_or(""),
+                        f["kind"].as_str().unwrap_or(""),
                         f["text"].as_str().unwrap_or(""),
-                        f["date"].as_str().unwrap_or("")
+                        f["reason"].as_str().unwrap_or("")
                     );
                 }
             }
@@ -1131,12 +1145,19 @@ pub fn call_tool(app: &App, session: &Session, name: &str, a: &Value) -> Result<
                 project: s(a, "project").map(String::from),
                 supersedes: s(a, "supersedes").map(String::from),
                 until: s(a, "until").map(String::from),
+                checkpoint: a
+                    .get("checkpoint")
+                    .and_then(crate::memory::Checkpoint::from_json),
+                archive: s(a, "archive").map(String::from),
                 source: src.clone(),
             };
             // Check the note `remember` will really write to (its topic clean-up
-            // turns `/` into `-` and drops leading dots).
-            writable_exact(app, &v, &app.memory_target_path(&input))?;
-            let o = app.remember_record(&input, Some(&v), session.scope.review, false)?;
+            // turns `/` into `-` and drops leading dots). Archiving checks the
+            // note of the fact it archives.
+            if input.archive.is_none() {
+                writable_exact(app, &v, &app.memory_target_path(&input))?;
+            }
+            let o = app.remember_record(&input, Some(&v), session.scope.profile, false)?;
             out.push_str(&o.to_json());
         }
         "write_note" => {
@@ -1479,6 +1500,7 @@ pub fn call_tool(app: &App, session: &Session, name: &str, a: &Value) -> Result<
 mod tests {
     use super::*;
     use crate::app::Settings;
+    use crate::scope::Profile;
 
     /// Clients connected to v0.4 keep working: every tool they know still
     /// exists, with the same name, input schema and hints. New tools may be added.
@@ -1772,6 +1794,7 @@ mod tests {
             read_only: false,
             review: true,
             auto_capture: false,
+            profile: Profile::Review,
             folders: vec!["Projeler".into(), "Memory".into()],
         };
         let mut s = Session::new(scope, true);
@@ -1861,6 +1884,7 @@ mod tests {
             read_only: false,
             review: false,
             auto_capture: false,
+            profile: Profile::Manual,
             folders: vec!["Projeler".into()],
         };
         let mut s = Session::new(scope, true);
@@ -2659,6 +2683,320 @@ mod tests {
         assert!(t.contains("Caddy") && !t.contains("Mihomo"), "{t}");
         let t = ov(&app, &mut s, json!({"query":"sunucudaki proxy"}));
         assert!(t.contains("Mihomo") && !t.contains("Caddy"), "{t}");
+    }
+
+    // ------------------------------------------------------------ P1
+
+    fn session_with(p: Profile) -> Session {
+        Session::new(Scope::full("c", false, false).with_profile(p), true)
+    }
+
+    #[test]
+    fn profiles_shape_instructions_and_writes() {
+        let (_d, app, _) = setup(false);
+        let init = |s: &mut Session| {
+            let r = handle(
+                &app,
+                s,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+            )
+            .unwrap();
+            r["result"]["instructions"].as_str().unwrap().to_string()
+        };
+        let i = init(&mut session_with(Profile::Manual));
+        assert!(
+            i.contains("when the user asks") && !i.contains("checkpoint"),
+            "{i}"
+        );
+        let i = init(&mut session_with(Profile::Smart));
+        assert!(i.contains("on your own") && i.contains("checkpoint"), "{i}");
+        // Review: everything waits, archiving too.
+        let mut m = session_with(Profile::Manual);
+        let a = rem(
+            &app,
+            &mut m,
+            json!({"topic":"T","fact":"Birinci bilgi burada"}),
+        );
+        let mut r = session_with(Profile::Review);
+        assert_eq!(
+            rem(&app, &mut r, json!({"topic":"T","fact":"İkinci bilgi"}))["queued"],
+            true
+        );
+        assert_eq!(
+            rem(&app, &mut r, json!({"fact":"bitti","archive":a["id"]}))["queued"],
+            true
+        );
+        // Smart: saves directly, archiving waits.
+        let mut sm = session_with(Profile::Smart);
+        assert!(rem(&app, &mut sm, json!({"topic":"T","fact":"Üçüncü bilgi"}))["id"].is_string());
+        let q = rem(
+            &app,
+            &mut sm,
+            json!({"fact":"artık geçerli değil","archive":a["id"]}),
+        );
+        assert_eq!(q["queued"], true);
+        // The same archive request is not queued twice.
+        rem(&app, &mut sm, json!({"fact":"x","archive":a["id"]}));
+        let pend: Vec<_> = app
+            .pending_facts()
+            .unwrap()
+            .into_iter()
+            .filter(|f| f.meta["action"] == "archive")
+            .collect();
+        assert_eq!(pend.len(), 1, "{pend:?}");
+        // Approving it archives the fact.
+        app.approve_fact(pend[0].id, None, None, false).unwrap();
+        let c = app.vault.read("Memory/T.md").unwrap();
+        let (active, hist) = c.split_once("## History").expect(&c);
+        assert!(
+            !active.contains("Birinci") && hist.contains("Birinci") && hist.contains("archived"),
+            "{c}"
+        );
+        // Autonomous: archives directly.
+        let mut au = session_with(Profile::Autonomous);
+        let b = rem(&app, &mut au, json!({"topic":"T","fact":"Dördüncü bilgi"}));
+        let x = rem(
+            &app,
+            &mut au,
+            json!({"fact":"proje bitti","archive":b["id"]}),
+        );
+        assert_eq!(x["archived"], b["id"]);
+        assert!(
+            app.vault
+                .read("Memory/T.md")
+                .unwrap()
+                .contains("archived: proje bitti")
+        );
+        let t = ov(&app, &mut au, json!({"topic":"T"}));
+        assert!(!t.contains("Dördüncü") && t.contains("Üçüncü"), "{t}");
+        let t = ov(&app, &mut au, json!({"topic":"T","history":true}));
+        assert!(t.contains("(archived)"), "{t}");
+    }
+
+    #[test]
+    fn connection_profiles_and_old_switches() {
+        let (_d, app, _) = setup(false);
+        let (id, tok) = app
+            .create_connection("g", false, Profile::Smart, &[])
+            .unwrap();
+        let sc = app.idx().connection_scope(&tok).unwrap().unwrap();
+        assert_eq!(
+            (sc.profile, sc.auto_capture, sc.review),
+            (Profile::Smart, true, false)
+        );
+        app.update_connection(id, "g", false, Profile::Review, &[])
+            .unwrap();
+        let sc = app.idx().connection_scope(&tok).unwrap().unwrap();
+        assert_eq!((sc.profile, sc.review), (Profile::Review, true));
+        // A row written by an older version (no profile): its switches decide.
+        app.idx()
+            .conn
+            .execute(
+                "UPDATE connections SET profile=NULL, review=0, auto_capture=1",
+                [],
+            )
+            .unwrap();
+        let c = &app.connections().unwrap()[0];
+        assert_eq!(c.profile, Profile::Smart);
+        assert_eq!(Profile::from_flags(true, true), Profile::Review);
+        assert_eq!(Profile::parse("Otonom"), Some(Profile::Autonomous));
+    }
+
+    #[test]
+    fn checkpoints_keep_one_status_per_project() {
+        let (_d, app, mut s) = setup(false);
+        for i in 0..8 {
+            rem(
+                &app,
+                &mut s,
+                json!({"project":"mindcrab","fact":format!("Kural {i}: önemli bir kural"),"kind":"rule"}),
+            );
+        }
+        let cp = json!({"project":"mindcrab","fact":"","checkpoint":{"done":"Hafıza mimarisi tasarlandı","next":"Delta okuma","open":["Depolama şeması"],"refs":["Projeler/MindCrab.md"]}});
+        let a = rem(&app, &mut s, cp.clone());
+        let c = app.vault.read("Memory/mindcrab.md").unwrap();
+        assert!(c.contains("done: Hafıza mimarisi tasarlandı; next: Delta okuma; open: Depolama şeması; see [[Projeler/MindCrab]] — _"), "{c}");
+        assert!(
+            c.contains("· checkpoint · key=checkpoint · project=mindcrab_"),
+            "{c}"
+        );
+        // Same checkpoint again: nothing new.
+        let again = rem(&app, &mut s, cp);
+        assert_eq!(
+            (again["dup"].clone(), again["id"].clone()),
+            (json!(true), a["id"].clone())
+        );
+        // A new one replaces it; only the latest is live.
+        let b = rem(
+            &app,
+            &mut s,
+            json!({"project":"mindcrab","fact":"Delta okuma bitti","checkpoint":{"next":"P1 testleri"}}),
+        );
+        assert_eq!(b["replaced"], a["id"]);
+        // Even behind eight rules, a project read opens with the checkpoint.
+        let t = ov(&app, &mut s, json!({"project":"mindcrab"}));
+        let first = t.lines().nth(1).unwrap();
+        assert!(
+            first.contains("checkpoint")
+                && first.contains("done: Delta okuma bitti; next: P1 testleri"),
+            "{t}"
+        );
+        assert_eq!(t.matches("checkpoint").count(), 1, "{t}");
+        // Limits.
+        let (e, err) = call(
+            &app,
+            &mut s,
+            "remember",
+            json!({"fact":"","checkpoint":{"done":"x"}}),
+        );
+        assert!(err && e.contains("needs a project"), "{e}");
+        let long = "uzun ".repeat(150);
+        let (e, err) = call(
+            &app,
+            &mut s,
+            "remember",
+            json!({"project":"p","fact":"","checkpoint":{"done":long}}),
+        );
+        assert!(err && e.contains("too long"), "{e}");
+        let (e, err) = call(
+            &app,
+            &mut s,
+            "remember",
+            json!({"project":"p","fact":"","checkpoint":{}}),
+        );
+        assert!(err, "{e}");
+    }
+
+    #[test]
+    fn saying_a_fact_again_confirms_it() {
+        let (_d, app, mut s) = setup(false);
+        app.write_note(
+            "Memory/Tercihler.md",
+            "# Tercihler\n\n- Kahveyi şekersiz içer — _2025-01-10, web · preference_ ^m555555\n- Eski bir not — _2025-01-10, web · temp_ ^m666666\n- Yarım iş — _2025-01-10, web · wip_ ^m777777\n- Kalıcı kural — _2020-01-10, web · rule_ ^m888888\n",
+            None,
+            "web",
+        )
+        .unwrap();
+        let stale = app.memory_stale(None, 50).unwrap();
+        let ids: Vec<&str> = stale.iter().map(|x| x["id"].as_str().unwrap()).collect();
+        assert!(
+            ids.contains(&"m666666") && ids.contains(&"m777777"),
+            "{stale:?}"
+        );
+        assert!(
+            !ids.contains(&"m888888") && !ids.contains(&"m555555"),
+            "rules and preferences don't age: {stale:?}"
+        );
+        // Same fact in other words (order, punctuation): confirmed, not duplicated.
+        let r = rem(
+            &app,
+            &mut s,
+            json!({"topic":"Tercihler","fact":"Şekersiz, kahveyi içer.","kind":"preference"}),
+        );
+        assert_eq!(
+            (r["dup"].clone(), r["id"].clone()),
+            (json!(true), json!("m555555"))
+        );
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let c = app.vault.read("Memory/Tercihler.md").unwrap();
+        assert!(
+            c.contains(&format!("· preference · confirmed={today}_ ^m555555")),
+            "{c}"
+        );
+        // A different number is a different fact.
+        rem(
+            &app,
+            &mut s,
+            json!({"topic":"Sunucu","fact":"Sunucuda 4 GB RAM var"}),
+        );
+        let r = rem(
+            &app,
+            &mut s,
+            json!({"topic":"Sunucu","fact":"Sunucuda 8 GB RAM var"}),
+        );
+        assert!(r.get("dup").is_none(), "{r}");
+        // Confirming from the app takes a fact off the stale list.
+        app.confirm_record("m777777", "web").unwrap();
+        let stale = app.memory_stale(None, 50).unwrap();
+        assert!(!stale.iter().any(|x| x["id"] == "m777777"));
+        // The review output lists what may be out of date, with ids.
+        let (t, _) = call(&app, &mut s, "memory_review", json!({}));
+        assert!(
+            t.contains("May be out of date") && t.contains("^m666666"),
+            "{t}"
+        );
+    }
+
+    #[test]
+    fn provenance_shows_source_and_chain() {
+        let (_d, app, mut s) = setup(false);
+        s.client = "claude-code".into();
+        let a = rem(
+            &app,
+            &mut s,
+            json!({"topic":"Linux","fact":"Ubuntu kullanıyor","kind":"preference","key":"os"}),
+        );
+        let b = rem(
+            &app,
+            &mut s,
+            json!({"topic":"Linux","fact":"Arch kullanıyor","kind":"preference","key":"os"}),
+        );
+        let t = ov(&app, &mut s, json!({"id": b["id"]}));
+        assert!(
+            t.contains("preference · active · Memory/Linux.md")
+                && t.contains("by claude-code")
+                && t.contains("key=os"),
+            "{t}"
+        );
+        assert!(
+            t.contains(&format!("replaces ^{}", a["id"].as_str().unwrap())) && t.contains("Ubuntu"),
+            "{t}"
+        );
+        let t = ov(&app, &mut s, json!({"id": a["id"]}));
+        assert!(
+            t.contains("superseded")
+                && t.contains(&format!("replaced by ^{}", b["id"].as_str().unwrap())),
+            "{t}"
+        );
+        let (t, e) = call(&app, &mut s, "memory_overview", json!({"id":"m000000"}));
+        assert!(e, "{t}");
+        // Hidden facts have no provenance either.
+        app.write_note(
+            "Memory/Gizli.md",
+            "---\nai: false\n---\n- sır ^m999999\n",
+            None,
+            "web",
+        )
+        .unwrap();
+        let (_, e) = call(&app, &mut s, "memory_overview", json!({"id":"m999999"}));
+        assert!(e);
+    }
+
+    #[test]
+    fn review_duplicates_scale() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("Memory")).unwrap();
+        let mut c = String::from("# Büyük\n\n");
+        for i in 0..5000 {
+            c.push_str(&format!(
+                "- Kayıt {i} farklı kelime{i} ve ortak sözcükler burada\n"
+            ));
+        }
+        c.push_str("- Oracle sunucusu 1 GB RAM\n- Oracle sunucusunda 1 GB RAM var\n");
+        std::fs::write(d.path().join("Memory/Büyük.md"), c).unwrap();
+        let app = App::open(d.path(), None, Settings::default()).unwrap();
+        app.full_sync().unwrap();
+        let t0 = std::time::Instant::now();
+        let r = app.memory_review(None).unwrap();
+        let took = t0.elapsed();
+        eprintln!("memory_review over 5002 facts: {took:?}");
+        let dups = r["duplicates"].as_array().unwrap();
+        assert!(
+            dups.iter()
+                .any(|x| x["a"]["text"].as_str().unwrap().contains("Oracle")),
+            "{dups:?}"
+        );
+        assert!(took.as_secs_f32() < 10.0);
     }
 
     fn perf(

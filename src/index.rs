@@ -276,6 +276,9 @@ impl Index {
                 [],
             )?;
         }
+        if !has_col("connections", "profile")? {
+            conn.execute("ALTER TABLE connections ADD COLUMN profile TEXT", [])?;
+        }
         if !has_col("links", "stem")? {
             conn.execute(
                 "ALTER TABLE links ADD COLUMN stem TEXT NOT NULL DEFAULT ''",
