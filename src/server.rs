@@ -32,6 +32,8 @@ pub struct Config {
     pub mcp_read_only: bool,
     /// Default for the main MCP token: `remember` waits for approval.
     pub mcp_review: bool,
+    /// Default for the main MCP token: the AI may save important facts on its own.
+    pub mcp_auto_capture: bool,
     pub cookie_secure: bool,
 }
 
@@ -899,7 +901,8 @@ async fn mcp_info(State(st): St, headers: HeaderMap) -> Json<Value> {
 async fn resolve_scope(st: &Arc<Shared>, token: &str) -> Option<(Scope, bool)> {
     if eq(token, &st.cfg.mcp_token) {
         return Some((
-            Scope::full("default", st.cfg.mcp_read_only, st.cfg.mcp_review),
+            Scope::full("default", st.cfg.mcp_read_only, st.cfg.mcp_review)
+                .with_auto_capture(st.cfg.mcp_auto_capture),
             false,
         ));
     }
@@ -1303,6 +1306,8 @@ struct ConnReq {
     #[serde(default)]
     review: bool,
     #[serde(default)]
+    auto_capture: bool,
+    #[serde(default)]
     folders: Vec<String>,
 }
 
@@ -1315,7 +1320,8 @@ async fn list_connections(State(st): St) -> ApiResult<Json<Value>> {
 
 async fn create_connection(State(st): St, Json(r): Json<ConnReq>) -> ApiResult<Json<Value>> {
     run(&st, move |app| {
-        let (id, token) = app.create_connection(&r.name, r.read_only, r.review, &r.folders)?;
+        let (id, token) =
+            app.create_connection(&r.name, r.read_only, r.review, r.auto_capture, &r.folders)?;
         Ok(Json(json!({"id": id, "token": token})))
     })
     .await
@@ -1327,7 +1333,14 @@ async fn update_connection(
     Json(r): Json<ConnReq>,
 ) -> ApiResult<Json<Value>> {
     run(&st, move |app| {
-        app.update_connection(id, &r.name, r.read_only, r.review, &r.folders)?;
+        app.update_connection(
+            id,
+            &r.name,
+            r.read_only,
+            r.review,
+            r.auto_capture,
+            &r.folders,
+        )?;
         Ok(Json(json!({"ok": true})))
     })
     .await
@@ -1379,6 +1392,9 @@ async fn pending(State(st): St) -> ApiResult<Json<Value>> {
 struct ApproveReq {
     fact: Option<String>,
     topic: Option<String>,
+    /// Replace the similar record the fact was queued against.
+    #[serde(default)]
+    replace: bool,
 }
 
 async fn pending_approve(
@@ -1389,8 +1405,13 @@ async fn pending_approve(
     let r = body.map(|b| b.0).unwrap_or_default();
     run(&st, move |app| {
         Ok(Json(
-            serde_json::to_value(app.approve_fact(id, r.fact.as_deref(), r.topic.as_deref())?)
-                .unwrap(),
+            serde_json::to_value(app.approve_fact(
+                id,
+                r.fact.as_deref(),
+                r.topic.as_deref(),
+                r.replace,
+            )?)
+            .unwrap(),
         ))
     })
     .await

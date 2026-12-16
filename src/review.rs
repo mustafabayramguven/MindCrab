@@ -1,14 +1,7 @@
 //! Memory hygiene: finds facts in the memory folder that repeat each other.
 
-use regex::Regex;
 use serde::Serialize;
 use std::collections::HashSet;
-use std::sync::LazyLock;
-
-/// The " — _2026-11-01, source_" stamp `remember` appends. The source name may
-/// contain `_` (e.g. "claude_code"), so the stamp ends at the last underscore.
-static DATE_STAMP: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\s+—\s+_(\d{4}-\d{2}-\d{2})[^—]*_\s*$").unwrap());
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Fact {
@@ -30,43 +23,19 @@ pub struct Duplicate {
     pub score: f32,
 }
 
-/// Bullet lines of a memory note.
+/// Active memory records of a note (records under a History heading are left out).
 pub fn facts(path: &str, content: &str) -> Vec<Fact> {
-    // Skip YAML frontmatter (its `  - memory` list items are not facts).
-    let skip = match crate::note::split_frontmatter(content) {
-        (Some(_), body) => content[..content.len() - body.len()].lines().count(),
-        (None, _) => 0,
-    };
-    let mut out = Vec::new();
-    let mut fence = false;
-    for (i, l) in content.lines().enumerate().skip(skip) {
-        let t = l.trim_start();
-        if t.starts_with("```") {
-            fence = !fence;
-        }
-        if fence {
-            continue;
-        }
-        let Some(body) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) else {
-            continue;
-        };
-        if body.starts_with("[ ]") || body.starts_with("[x]") {
-            continue;
-        }
-        let date = DATE_STAMP.captures(body).map(|c| c[1].to_string());
-        let text = DATE_STAMP.replace(body, "").trim().to_string();
-        if text.is_empty() {
-            continue;
-        }
-        out.push(Fact {
+    crate::memory::parse(path, content)
+        .into_iter()
+        .filter(|r| r.status == "active")
+        .map(|r| Fact {
             path: path.into(),
-            line: i + 1,
-            raw: l.to_string(),
-            text,
-            date,
-        });
-    }
-    out
+            line: r.line,
+            raw: r.raw,
+            text: r.text,
+            date: r.date,
+        })
+        .collect()
 }
 
 fn words(s: &str) -> HashSet<String> {

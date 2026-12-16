@@ -66,9 +66,10 @@ One ~10 MB static binary, no database server, no CDN, no telemetry. Runs fine on
 
 **Memory for AI**
 - MCP over Streamable HTTP (`/mcp`) *and* stdio (`mindcrab mcp`)
-- `memory_overview` → the assistant reads your `MEMORY.md` guide, memory topics, recent notes and tags first
+- `memory_overview` → a small index at the start of a chat (topics, active project, pending approvals — about 35 estimated tokens with five topics, at most 20 topics listed); the assistant then asks for a topic, project or query and gets only the most relevant facts within a token budget (default 400 tokens, 5 facts) — or, with `since`, only what changed (`{}` when nothing did)
 - `search_notes` uses keywords **and meaning** when semantic search is on; `related_notes` surfaces notes the user never linked
-- `remember` → appends a dated fact to `Memory/<Topic>.md`, tagged with which AI wrote it
+- `remember` → one fact per line in `Memory/<Topic>.md` with a kind (rule, decision, correction, preference…), optional `key` and `project`; a new value for the same key **replaces** the old one, which moves under `## History` instead of being deleted; repeats are not stored twice; replies `{"ok":true,"id":"m7f3a2c"}`
+- **Automatic capture** (off by default, per connection): the assistant may save your rules, decisions, corrections, preferences and unfinished work on its own; guesses (`kind: inference`) and possible contradictions always wait for your approval, secrets are refused
 - Surgical edits (`edit_note`, `append_to_note` under a heading) and optimistic locking (`expected_hash`) so an AI never silently overwrites your changes
 - **Every change is versioned** — by you, the web UI, an AI or an external editor — with a diff view and one-click restore
 - Deletes go to `.trash/`, never `rm`
@@ -166,7 +167,7 @@ bearer_token_env_var = "MINDCRAB_TOKEN"
 
 | Tool | What it does |
 |---|---|
-| `memory_overview` | `MEMORY.md`, memory topics, recently changed notes, top tags — call first |
+| `memory_overview` | Call first. No arguments: tiny index. `topic` / `project` / `query`: ranked facts within `budget` (tokens) and `limit`; `since`: only changes; `history`: replaced facts too; `compact:false`: the old full overview (`MEMORY.md`, recent notes, tags, tasks) |
 | `search_notes` | Ranked search (keywords + meaning) with snippets; `tag:`, `path:`, `"phrase"`; `mode` = auto/keyword/semantic |
 | `read_note` | Full Markdown + hash + backlinks (accepts a path, name or title) |
 | `list_notes` | By folder, alphabetical or most recent |
@@ -177,7 +178,7 @@ bearer_token_env_var = "MINDCRAB_TOKEN"
 | `list_tasks` | Open/done tasks with due dates, filters |
 | `memory_review` | Repeated and old facts to merge or refresh |
 | `daily_note` | Read or append to a day's, week's or month's journal note |
-| `remember` | Save one durable fact to `Memory/<topic>.md` |
+| `remember` | Save one durable fact to `Memory/<topic>.md` (`kind`, `key`, `project`, `supersedes`, `until`) |
 | `write_note` | Create / replace (with `expected_hash`) |
 | `edit_note` | Replace one exact snippet |
 | `append_to_note` | Append to the end or under a heading |
@@ -201,7 +202,8 @@ The tools of 0.x keep their names and inputs (a test pins them), so existing MCP
 
 - **Hide notes from all AIs**: add `ai: false` to a note's frontmatter, or list paths in **Settings → Hidden from AI** (stored as `.mcpignore` in the vault, gitignore syntax). Hidden notes never appear in search, links, tags, tasks or queries, and can't be read or changed — they look like they don't exist. A lock icon marks them in the file tree.
 - **Connections** (Settings → Connections): create one token per assistant. Each can be limited to folders (`Projects, Memory`), made read-only, and set to *facts need my approval* — then `remember` lands in **Review** instead of your notes. History shows changes as `mcp:<connection name>`. Delete a connection to revoke it instantly.
-- `MINDCRAB_REVIEW_REMEMBER=true` turns on approval for the main token too.
+- **Save important facts on its own** (per connection, off by default): when off, the assistant is told to use `remember` only when you ask; when on, it may save rules, decisions, corrections, preferences, goals and unfinished work by itself. Either way, guesses and possible contradictions go to **Review**, where you can approve, edit, reject or *replace the old fact*.
+- `MINDCRAB_REVIEW_REMEMBER=true` turns on approval for the main token too; `MINDCRAB_AUTO_CAPTURE=true` turns on automatic capture for the main token and stdio.
 
 ### How the memory is organised
 
@@ -210,13 +212,31 @@ vault/
 ├── MEMORY.md          ← the guide + index every assistant reads first (you own it)
 ├── Memory/
 │   ├── Inbox.md       ← facts without a topic
-│   ├── Preferences.md ← - Prefers Fish shell — _2026-11-21, claude-code_
+│   ├── Preferences.md ← - Prefers Fish shell — _2026-11-21, claude-code · preference · key=shell_ ^m1a2b3c
 │   └── Servers.md
 ├── Journal/2026-11-21.md
 └── … your own notes and folders
 ```
 
 Edit `MEMORY.md` to tell assistants how *you* want them to use the vault (what to store, where, in which language). The server also sends short instructions on `initialize`.
+
+### Memory records
+
+Each fact is one Markdown bullet — readable and editable in Obsidian, nothing hidden:
+
+```
+- Backend is written in Rust — _2026-12-16, claude · decision · key=backend · project=mindcrab_ ^m7f3a2c
+```
+
+- **Stamp** after ` — _`: date and writer, then optional fields: the kind, `key=`, `project=`, `until=YYYY-MM-DD`, `replaces ^id`, `superseded by ^id`.
+- **`^m7f3a2c`** is an Obsidian block id: link a fact with `[[Memory/Servers#^m7f3a2c]]`. Lines from older versions and bullets you write yourself are facts too (their id is derived from the text).
+- **Kinds and weight:** `rule` 100 · `decision` 95 · `correction` 90 · `preference` / `goal` 85 · `project` / `wip` 80 · `fact` 70 · `checkpoint` 50 · `temp` 20. Rules, corrections, preferences and goals never age; other facts slowly lose rank; `until` makes a fact expire.
+- **Replacing, not deleting:** a new fact with the same `key` (same topic and project) or an explicit `supersedes` id moves the old line under `## History` (or `## Geçmiş`). Normal reads skip it, `history:true` shows it. Without a key, a fact that looks like a contradiction of an existing rule/decision/preference goes to Review.
+- **Projects:** facts with `project=x` are only returned for project `x`; global facts come along only when they are standing rules/preferences or match the query.
+- **Ranking** is local and deterministic: kind weight + query word overlap (Turkish suffixes folded) + project match + recency + who wrote it. No model, no embeddings needed.
+- **Token budget:** sizes are estimated locally (~3.5 ASCII / ~1.5 other characters per token, on the high side); a long fact is cut at a sentence or word boundary.
+- **`since`:** every read in a topic/project returns `rev`; passing it back returns only added, replaced or removed facts. A cursor is tied to the connection's permissions and to that topic/project, so a permission change or a different scope falls back to a full read.
+- The `Memory/` notes stay the source of truth: the index (`memory` table) is rebuilt from them on reindex, and an existing vault is picked up on the first start after an upgrade — old lines are not rewritten.
 
 ## Smart tables and charts
 
@@ -307,6 +327,9 @@ All options are flags or environment variables.
 | `MINDCRAB_MCP_TOKEN` | = web token | Separate token for AI clients |
 | `MINDCRAB_MCP_READ_ONLY` | `false` | Expose only read tools |
 | `MINDCRAB_REVIEW_REMEMBER` | `false` | `remember` over the main token waits for approval |
+| `MINDCRAB_AUTO_CAPTURE` | `false` | Over the main token / stdio the AI may save important facts on its own |
+| `MINDCRAB_MEMORY_BUDGET` | `400` | Token budget of a `memory_overview` read (estimated locally) |
+| `MINDCRAB_MEMORY_LIMIT` | `5` | Facts returned by a `memory_overview` read |
 | `MINDCRAB_COOKIE_SECURE` | `false` | `Secure` cookie (use with HTTPS) |
 | `MINDCRAB_DAILY_DIR` | `Journal` | Daily notes folder |
 | `MINDCRAB_MEMORY_DIR` | `Memory` | Folder for `remember` |
@@ -358,7 +381,8 @@ MindCrab, Rust ile yazılmış, kendi sunucunda çalışan Obsidian benzeri bir 
 3. Anlama göre arama için `MINDCRAB_EMBED_URL` ve `MINDCRAB_EMBED_MODEL` ayarla (Gemini ya da Ollama, yukarıdaki örneklere bak). Böylece "sunucu" araması "Oracle makinesi" geçen notu da bulur.
 4. Uygulamayı telefona kur. Açtığın notlar çevrimdışı da okunur; çevrimdışı yaptığın değişiklikler bağlantı gelince kaydedilir.
 5. **Ayarlar → Yapay zekâdan gizli** bölümünde istediğin klasörleri gizle (ya da nota `ai: false` yaz). **Bağlantılar** bölümünden her asistana ayrı, klasörle sınırlı ya da onaylı anahtar ver.
-6. Asistanlar önce `MEMORY.md` dosyasını okur. Küçük bilgileri `Memory/<Konu>.md` içine tarihli madde olarak kaydeder. Yaptıkları her değişiklik notun **Geçmiş** sekmesinde görünür ve geri alınabilir.
+6. Asistanlar sohbet başında `memory_overview` ile küçük bir dizin alır (beş konuda yaklaşık 35 token), sonra yalnızca o konuya/projeye ait en ilgili bilgileri ister. Küçük bilgileri `Memory/<Konu>.md` içine tür (kural, karar, düzeltme, tercih…) ve isteğe bağlı anahtarla tek satır olarak kaydeder; aynı anahtarın yeni değeri eskisini silmez, `## History` altına taşır. Yaptıkları her değişiklik notun **Geçmiş** sekmesinde görünür ve geri alınabilir.
+7. **Bağlantılar** bölümündeki *Önemli bilgileri kendiliğinden kaydetsin* anahtarı varsayılan olarak kapalıdır. Açarsan asistan kurallarını, kararlarını, düzeltmelerini ve yarım kalan işlerini kendisi kaydedebilir; tahminler ve çelişebilecek bilgiler her zaman **Onay ve temizlik** sayfasında seni bekler.
 
 **1.0 ile gelenler:** yazarken biçimlenen editör (`/` menüsü), durum çipli akıllı tablolar, tablodan grafik, notun içinde canlı görünen HTML tasarımlar (Claude Design çıktıları gibi), yorumlar ve öneriler (yapay zekâ da yorum/öneri bırakabilir), not ikonu ve kapak, sekmeler, salt okunur paylaşım linki, Word/PDF/HTML dışa aktarma ve yapay zekâ bir notu değiştirince anında güncellenen sayfa. Eski MCP bağlantıları aynen çalışır.
 

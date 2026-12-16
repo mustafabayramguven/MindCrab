@@ -158,6 +158,9 @@ pub struct Scope {
     pub read_only: bool,
     /// `remember` goes to the review queue instead of straight into notes.
     pub review: bool,
+    /// The AI is told it may save important facts on its own (off: only when asked).
+    #[serde(default)]
+    pub auto_capture: bool,
     /// Allowed folders (empty = whole vault).
     pub folders: Vec<String>,
 }
@@ -168,8 +171,14 @@ impl Scope {
             name: name.into(),
             read_only,
             review,
+            auto_capture: false,
             folders: Vec::new(),
         }
+    }
+
+    pub fn with_auto_capture(mut self, on: bool) -> Self {
+        self.auto_capture = on;
+        self
     }
 
     pub fn folder_allowed(&self, path: &str) -> bool {
@@ -269,6 +278,7 @@ mod tests {
             name: "g".into(),
             read_only: false,
             review: false,
+            auto_capture: false,
             folders: vec!["Projeler".into()],
         };
         assert!(s.folder_allowed("Projeler/a.md"));

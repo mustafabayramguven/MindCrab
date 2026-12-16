@@ -9,7 +9,7 @@ tags: [memory, system]
 # MEMORY
 
 This vault is the user's long-term memory. AI assistants connected over MCP
-read this note first (`memory_overview`) — keep it short and current.
+find this note through `memory_overview` and read it for guidance — keep it short and current.
 The user can edit it at any time; their edits win.
 
 ## How to use this vault (for AI assistants)
@@ -17,7 +17,8 @@ The user can edit it at any time; their edits win.
 - **Search before you write.** Use `search_notes` (or `list_notes` for a folder)
   so you update an existing note instead of creating a duplicate.
 - **Small facts → `remember`.** They land in `{memory_dir}/<Topic>.md` as dated
-  bullets. Pick an existing topic when one fits.
+  bullets. Pick an existing topic when one fits; give a `kind`, and a `key` when
+  the value may change later (the new one replaces the old, kept under History).
 - **Bigger things → a note.** One subject per note, a clear title, `[[wikilinks]]`
   to related notes, `#tags` for grouping.
 - **Edit surgically.** Prefer `edit_note` (exact replace) or `append_to_note`
