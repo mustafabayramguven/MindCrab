@@ -12,12 +12,15 @@ mod tasks;
 pub use error::CoreError;
 
 use http::{Client, TreeResult};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use store::{Config, Entry, Pending, State, Store};
 
 uniffi::setup_scaffolding!();
+
+/// Bump when `tasks::parse` learns something new (2: end times and subtasks).
+const TASKS_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct NoteEntry {
@@ -66,9 +69,56 @@ pub struct TaskItem {
     pub date: Option<String>,
     pub due: Option<String>,
     pub scheduled: Option<String>,
-    /// `HH:MM` when the text names a time.
+    /// Start `HH:MM`: a leading `09:00 - 10:30`, else the first time in the text.
     pub time: Option<String>,
+    /// End `HH:MM` (only from a leading time range).
+    pub end: Option<String>,
     pub priority: i32,
+    /// Line of the parent task when this is a subtask.
+    pub parent_line: Option<u32>,
+    /// 0 for a top-level task, 1 for its subtasks, …
+    pub depth: u32,
+    /// Direct subtasks, and how many of them are done.
+    pub subtasks_total: u32,
+    pub subtasks_done: u32,
+}
+
+/// A new task. `date` is `YYYY-MM-DD`; times are `HH:MM` (an end needs a start).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct TaskDraft {
+    pub text: String,
+    pub date: Option<String>,
+    pub start: Option<String>,
+    pub end: Option<String>,
+    /// 3 🔺, 2 ⏫, 1 🔼, 0 none, -1 🔽, -2 ⏬.
+    pub priority: i32,
+}
+
+/// A change to a task: `None` keeps a part, `Some("")` removes it.
+#[derive(Debug, Clone, Default, uniffi::Record)]
+pub struct TaskChange {
+    pub text: Option<String>,
+    pub date: Option<String>,
+    pub start: Option<String>,
+    pub end: Option<String>,
+    pub priority: Option<i32>,
+    pub done: Option<bool>,
+}
+
+/// Points at a task line; `raw` must still match for a change to apply.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct TaskRef {
+    pub path: String,
+    pub line: u32,
+    pub raw: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct EditResult {
+    /// The note that changed.
+    pub path: String,
+    /// True when the server already has it; false when it waits for the next sync.
+    pub sent: bool,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -197,37 +247,97 @@ impl MindCrab {
         Ok(Client::new(&c.server_url, &c.token))
     }
 
+    /// The tasks of one note in file order. An undated subtask takes its parent's day.
     fn task_items(&self, st: &State, path: &str, e: &Entry) -> Vec<TaskItem> {
         let journal_date =
             (parent(path) == st.daily_dir && is_date(stem(path))).then(|| stem(path).to_string());
-        e.tasks
-            .iter()
-            .map(|t| TaskItem {
+        let mut out: Vec<TaskItem> = Vec::with_capacity(e.tasks.len());
+        let mut by_line: HashMap<usize, usize> = HashMap::new();
+        for t in &e.tasks {
+            let up = t.parent.and_then(|l| by_line.get(&l).copied());
+            let (inherited, depth) = match up {
+                Some(i) => (out[i].date.clone(), out[i].depth + 1),
+                None => (journal_date.clone(), 0),
+            };
+            if let Some(i) = up {
+                out[i].subtasks_total += 1;
+                if t.done {
+                    out[i].subtasks_done += 1;
+                }
+            }
+            by_line.insert(t.line, out.len());
+            out.push(TaskItem {
                 path: path.to_string(),
                 note_title: e.title.clone(),
-                line: t.line,
+                line: t.line as u32,
                 text: t.text.clone(),
                 raw: t.raw.clone(),
                 done: t.done,
-                date: t
-                    .due
-                    .clone()
-                    .or_else(|| t.scheduled.clone())
-                    .or_else(|| journal_date.clone()),
+                date: t.due.clone().or_else(|| t.scheduled.clone()).or(inherited),
                 due: t.due.clone(),
                 scheduled: t.scheduled.clone(),
                 time: t.time.clone(),
+                end: t.end.clone(),
                 priority: t.priority,
-            })
-            .collect()
+                parent_line: t.parent.map(|l| l as u32),
+                depth,
+                subtasks_total: 0,
+                subtasks_done: 0,
+            });
+        }
+        out
     }
 
-    fn all_tasks(&self) -> Vec<TaskItem> {
+    /// Tasks for day lists: top-level ones, plus subtasks with a date of their own
+    /// that differs from their parent's (the rest show under their parent).
+    fn listed_tasks(&self) -> Vec<TaskItem> {
         let st = self.state.lock().unwrap();
-        st.notes
-            .iter()
-            .flat_map(|(p, e)| self.task_items(&st, p, e))
-            .collect()
+        let mut v = Vec::new();
+        for (p, e) in st.notes.iter() {
+            let items = self.task_items(&st, p, e);
+            for t in &items {
+                let own = t.due.is_some() || t.scheduled.is_some();
+                let keep = match t.parent_line {
+                    None => true,
+                    Some(pl) => {
+                        own && items
+                            .iter()
+                            .find(|x| x.line == pl)
+                            .is_none_or(|x| x.date != t.date)
+                    }
+                };
+                if keep {
+                    v.push(t.clone());
+                }
+            }
+        }
+        v
+    }
+
+    /// Writes a changed note on the device, keeping its server mtime and size so the
+    /// next sync still knows which version it came from.
+    fn save_local(&self, st: &mut State, path: &str, content: &str) -> Result<(), CoreError> {
+        let (title, mtime, size) = st
+            .notes
+            .get(path)
+            .map(|e| (e.title.clone(), e.mtime, e.size))
+            .unwrap_or_else(|| (stem(path).to_string(), -1, 0));
+        self.store_note(st, path, &title, content, mtime, size)
+    }
+
+    /// Queues a change already made on the device and tries to send it right away.
+    fn queue_and_send(&self, op: Pending, path: String) -> Result<EditResult, CoreError> {
+        {
+            let mut st = self.state.lock().unwrap();
+            st.pending.push(op);
+            self.store.save_state(&st)?;
+        }
+        let sent = match self.flush_pending() {
+            Ok(_) => self.state.lock().unwrap().pending.is_empty(),
+            Err(e) if e.is_network() || matches!(e, CoreError::NotConfigured) => false,
+            Err(e) => return Err(e),
+        };
+        Ok(EditResult { path, sent })
     }
 
     fn store_note(
@@ -263,6 +373,7 @@ impl MindCrab {
                 Pending::Create { path, content } => {
                     self.create_remote(client, path, content).map(|_| ())
                 }
+                Pending::Api { endpoint, body, .. } => client.task_call(endpoint, body),
             };
             match result {
                 Err(e) if e.is_network() || matches!(e, CoreError::Unauthorized) => return Err(e),
@@ -270,7 +381,9 @@ impl MindCrab {
                     let mut st = self.state.lock().unwrap();
                     st.pending.remove(0);
                     let path = match &op {
-                        Pending::Toggle { path, .. } | Pending::Create { path, .. } => path.clone(),
+                        Pending::Toggle { path, .. }
+                        | Pending::Create { path, .. }
+                        | Pending::Api { path, .. } => path.clone(),
                     };
                     // Sent or refused (the note changed on the server): either way the
                     // server copy is the truth now, so download it again.
@@ -317,7 +430,16 @@ impl MindCrab {
     #[uniffi::constructor]
     pub fn new(data_dir: String) -> Result<Arc<Self>, CoreError> {
         let store = Store::open(&data_dir)?;
-        let state = store.load_state();
+        let mut state = store.load_state();
+        if state.tasks_version < TASKS_VERSION {
+            for (path, e) in state.notes.iter_mut() {
+                if let Ok(c) = store.read_note(path) {
+                    e.tasks = tasks::parse(&c);
+                }
+            }
+            state.tasks_version = TASKS_VERSION;
+            store.save_state(&state)?;
+        }
         Ok(Arc::new(MindCrab {
             store,
             state: Mutex::new(state),
@@ -649,7 +771,7 @@ impl MindCrab {
 
     /// Today's view for the app and the widgets. `today` is `YYYY-MM-DD` in local time.
     pub fn day(&self, today: String) -> DayView {
-        let all = self.all_tasks();
+        let all = self.listed_tasks();
         let mut overdue: Vec<TaskItem> = all
             .iter()
             .filter(|t| !t.done && t.date.as_deref().is_some_and(|d| d < today.as_str()))
@@ -675,7 +797,7 @@ impl MindCrab {
     /// Tasks dated `from..=to` (inclusive), by date then time.
     pub fn agenda(&self, from: String, to: String, include_done: bool) -> Vec<TaskItem> {
         let mut v: Vec<TaskItem> = self
-            .all_tasks()
+            .listed_tasks()
             .into_iter()
             .filter(|t| include_done || !t.done)
             .filter(|t| {
@@ -703,18 +825,10 @@ impl MindCrab {
         today: String,
     ) -> Result<bool, CoreError> {
         let content = self.store.read_note(&path)?;
-        let new =
-            tasks::toggle(&content, line, &raw, &today).ok_or_else(|| CoreError::Conflict {
-                msg: "the task changed meanwhile, sync and try again".into(),
-            })?;
+        let new = tasks::toggle(&content, line as usize, &raw, &today).ok_or_else(changed)?;
         {
             let mut st = self.state.lock().unwrap();
-            let (title, mtime, size) = st
-                .notes
-                .get(&path)
-                .map(|e| (e.title.clone(), e.mtime, e.size))
-                .unwrap_or_else(|| (stem(&path).to_string(), -1, 0));
-            self.store_note(&mut st, &path, &title, &new, mtime, size)?;
+            self.save_local(&mut st, &path, &new)?;
             st.pending.push(Pending::Toggle { path, line, raw });
             self.store.save_state(&st)?;
         }
@@ -723,6 +837,214 @@ impl MindCrab {
             Err(e) if e.is_network() => Ok(false),
             Err(e) => Err(e),
         }
+    }
+
+    /// Adds a task to the daily note of `draft.date` (else `today`) under "Tasks", as
+    /// the server does: on the device at once, on the server now or on the next sync.
+    pub fn add_task(&self, draft: TaskDraft, today: String) -> Result<EditResult, CoreError> {
+        let d = check_draft(&draft)?;
+        let date = draft
+            .date
+            .clone()
+            .filter(|x| !x.is_empty())
+            .unwrap_or(today);
+        if !is_date(&date) {
+            return Err(bad("date must be YYYY-MM-DD"));
+        }
+        let line = tasks::new_line(
+            &d.text,
+            draft.date.as_deref().filter(|x| !x.is_empty()),
+            d.start.as_deref(),
+            d.end.as_deref(),
+            draft.priority,
+        );
+        let mut st = self.state.lock().unwrap();
+        let path = format!("{}/{date}.md", st.daily_dir.trim_matches('/'));
+        let content = self.store.read_note(&path).ok();
+        let new = append_under(content.as_deref(), &date, &line, "Tasks");
+        self.save_local(&mut st, &path, &new)?;
+        drop(st);
+        let body = serde_json::json!({
+            "text": d.text,
+            "due": draft.date.filter(|x| !x.is_empty()),
+            "start": d.start,
+            "end": d.end,
+            "priority": draft.priority,
+        });
+        self.queue_and_send(
+            Pending::Api {
+                endpoint: "/tasks".into(),
+                path: path.clone(),
+                body,
+            },
+            path,
+        )
+    }
+
+    /// Adds a subtask under `parent`, after its last subtask, one level deeper.
+    pub fn add_subtask(&self, parent: TaskRef, draft: TaskDraft) -> Result<EditResult, CoreError> {
+        let d = check_draft(&draft)?;
+        let line = tasks::new_line(
+            &d.text,
+            draft.date.as_deref().filter(|x| !x.is_empty()),
+            d.start.as_deref(),
+            d.end.as_deref(),
+            draft.priority,
+        );
+        let content = self.store.read_note(&parent.path)?;
+        let (new, _) = tasks::insert_subtask(&content, parent.line as usize, &parent.raw, &line)
+            .ok_or_else(changed)?;
+        self.save_local(&mut self.state.lock().unwrap(), &parent.path, &new)?;
+        let body = serde_json::json!({
+            "text": d.text,
+            "due": draft.date.filter(|x| !x.is_empty()),
+            "start": d.start,
+            "end": d.end,
+            "priority": draft.priority,
+            "parent": {"path": parent.path, "line": parent.line, "raw": parent.raw},
+        });
+        self.queue_and_send(
+            Pending::Api {
+                endpoint: "/tasks".into(),
+                path: parent.path.clone(),
+                body,
+            },
+            parent.path,
+        )
+    }
+
+    /// Changes a task's text, day, times, priority or done state.
+    pub fn update_task(
+        &self,
+        task: TaskRef,
+        change: TaskChange,
+        today: String,
+    ) -> Result<EditResult, CoreError> {
+        if change.text.as_deref().is_some_and(|t| t.trim().is_empty()) {
+            return Err(bad("task text must not be empty"));
+        }
+        for d in change.date.iter().filter(|d| !d.is_empty()) {
+            if !is_date(d) {
+                return Err(bad("date must be YYYY-MM-DD"));
+            }
+        }
+        for t in [&change.start, &change.end].into_iter().flatten() {
+            if !t.is_empty() && !is_time(t) {
+                return Err(bad("times must be HH:MM"));
+            }
+        }
+        if change.start.as_deref() == Some("")
+            && change.end.as_deref().is_some_and(|x| !x.is_empty())
+        {
+            return Err(bad("end needs a start time"));
+        }
+        let e = tasks::Edit {
+            text: change.text.clone(),
+            due: change.date.clone(),
+            start: change.start.clone(),
+            end: change.end.clone(),
+            priority: change.priority,
+            done: change.done,
+        };
+        let content = self.store.read_note(&task.path)?;
+        let new =
+            tasks::edit(&content, task.line as usize, &task.raw, &e, &today).ok_or_else(changed)?;
+        self.save_local(&mut self.state.lock().unwrap(), &task.path, &new)?;
+        let body = serde_json::json!({
+            "path": task.path, "line": task.line, "raw": task.raw,
+            "text": change.text, "due": change.date, "start": change.start,
+            "end": change.end, "priority": change.priority, "done": change.done,
+        });
+        self.queue_and_send(
+            Pending::Api {
+                endpoint: "/tasks/edit".into(),
+                path: task.path.clone(),
+                body,
+            },
+            task.path,
+        )
+    }
+
+    /// Removes a task, with its subtasks when `with_subtasks`.
+    pub fn delete_task(&self, task: TaskRef, with_subtasks: bool) -> Result<EditResult, CoreError> {
+        let content = self.store.read_note(&task.path)?;
+        let new = tasks::delete(&content, task.line as usize, &task.raw, with_subtasks)
+            .ok_or_else(changed)?;
+        self.save_local(&mut self.state.lock().unwrap(), &task.path, &new)?;
+        let body = serde_json::json!({
+            "path": task.path, "line": task.line, "raw": task.raw, "subtree": with_subtasks,
+        });
+        self.queue_and_send(
+            Pending::Api {
+                endpoint: "/tasks/delete".into(),
+                path: task.path.clone(),
+                body,
+            },
+            task.path,
+        )
+    }
+
+    /// All subtasks under the task on `line` (any depth), in file order.
+    pub fn subtasks(&self, path: String, line: u32) -> Vec<TaskItem> {
+        let st = self.state.lock().unwrap();
+        let Some(e) = st.notes.get(&path) else {
+            return vec![];
+        };
+        let items = self.task_items(&st, &path, e);
+        let mut inside: BTreeSet<u32> = BTreeSet::from([line]);
+        items
+            .into_iter()
+            .filter(|t| {
+                let hit = t.parent_line.is_some_and(|p| inside.contains(&p));
+                if hit {
+                    inside.insert(t.line);
+                }
+                hit
+            })
+            .collect()
+    }
+
+    /// The task on `line` of `path`, if there is one.
+    pub fn task_at(&self, path: String, line: u32) -> Option<TaskItem> {
+        let st = self.state.lock().unwrap();
+        let e = st.notes.get(&path)?;
+        self.task_items(&st, &path, e)
+            .into_iter()
+            .find(|t| t.line == line)
+    }
+
+    /// Finds a task again after its line moved: same text in the same note, the one
+    /// closest to `near_line`.
+    pub fn find_task(&self, path: String, text: String, near_line: u32) -> Option<TaskItem> {
+        let st = self.state.lock().unwrap();
+        let e = st.notes.get(&path)?;
+        self.task_items(&st, &path, e)
+            .into_iter()
+            .filter(|t| t.text == text)
+            .min_by_key(|t| t.line.abs_diff(near_line))
+    }
+
+    /// Tasks that have subtasks ("big tasks"), open ones first, then by day.
+    pub fn projects(&self, include_done: bool) -> Vec<TaskItem> {
+        let st = self.state.lock().unwrap();
+        let mut v: Vec<TaskItem> = st
+            .notes
+            .iter()
+            .flat_map(|(p, e)| self.task_items(&st, p, e))
+            .filter(|t| t.subtasks_total > 0 && (include_done || !t.done))
+            .collect();
+        v.sort_by(|a, b| {
+            a.done
+                .cmp(&b.done)
+                .then_with(|| {
+                    a.date
+                        .clone()
+                        .unwrap_or_else(|| "9999".into())
+                        .cmp(&b.date.clone().unwrap_or_else(|| "9999".into()))
+                })
+                .then_with(|| fold(&a.text).cmp(&fold(&b.text)))
+        });
+        v
     }
 
     /// Saves shared text as a new note `Inbox/<title>.md`: on the server now if it can
@@ -757,6 +1079,98 @@ impl MindCrab {
         self.store.save_state(&st)?;
         Ok(CaptureResult { path, sent: false })
     }
+}
+
+fn changed() -> CoreError {
+    CoreError::Conflict {
+        msg: "the task changed meanwhile, sync and try again".into(),
+    }
+}
+
+fn bad(msg: &str) -> CoreError {
+    CoreError::Server {
+        status: 400,
+        msg: msg.into(),
+    }
+}
+
+fn is_time(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 5
+        && b[2] == b':'
+        && s[..2].parse::<u32>().is_ok_and(|h| h < 24)
+        && s[3..].parse::<u32>().is_ok_and(|m| m < 60)
+}
+
+struct Draft {
+    text: String,
+    start: Option<String>,
+    end: Option<String>,
+}
+
+fn check_draft(d: &TaskDraft) -> Result<Draft, CoreError> {
+    let text = d.text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.is_empty() {
+        return Err(bad("task text must not be empty"));
+    }
+    let start = d.start.clone().filter(|x| !x.is_empty());
+    let end = d.end.clone().filter(|x| !x.is_empty());
+    if [&start, &end].into_iter().flatten().any(|t| !is_time(t)) {
+        return Err(bad("times must be HH:MM"));
+    }
+    if end.is_some() && start.is_none() {
+        return Err(bad("end needs a start time"));
+    }
+    if let Some(dt) = d.date.as_deref().filter(|x| !x.is_empty())
+        && !is_date(dt)
+    {
+        return Err(bad("date must be YYYY-MM-DD"));
+    }
+    Ok(Draft { text, start, end })
+}
+
+/// Adds `line` at the end of the `heading` section (any level), creating the note
+/// or the section when missing. The server's copy replaces this on the next sync.
+fn append_under(content: Option<&str>, title: &str, line: &str, heading: &str) -> String {
+    let Some(content) = content else {
+        return format!("# {title}\n\n## {heading}\n\n{line}\n");
+    };
+    let mut lines: Vec<&str> = content.lines().collect();
+    let level = |l: &str| {
+        let n = l.chars().take_while(|c| *c == '#').count();
+        (1..=6).contains(&n) && l[n..].starts_with(' ')
+    };
+    let start = lines.iter().position(|l| {
+        level(l)
+            && l.trim_start_matches('#')
+                .trim()
+                .eq_ignore_ascii_case(heading)
+    });
+    let Some(h) = start else {
+        let mut s = content.trim_end().to_string();
+        s.push_str(&format!("\n\n## {heading}\n\n{line}\n"));
+        return s;
+    };
+    let depth = lines[h].chars().take_while(|c| *c == '#').count();
+    let mut end = lines.len();
+    for (i, l) in lines.iter().enumerate().skip(h + 1) {
+        if level(l) && l.chars().take_while(|c| *c == '#').count() <= depth {
+            end = i;
+            break;
+        }
+    }
+    let mut at = end;
+    while at > h + 1 && lines[at - 1].trim().is_empty() {
+        at -= 1;
+    }
+    if at == h + 1 {
+        lines.insert(at, "");
+        at += 1;
+    }
+    lines.insert(at, line);
+    let mut s = lines.join("\n");
+    s.push('\n');
+    s
 }
 
 fn time_key(t: &TaskItem) -> String {
@@ -811,5 +1225,116 @@ mod tests {
             Some("Spor/Plan.md")
         );
         assert_eq!(mc.search("odev".into(), 5)[0].path, "Journal/2026-12-16.md");
+    }
+
+    #[test]
+    fn edits_offline_with_subtasks() {
+        let dir = tempfile::tempdir().unwrap();
+        let mc = MindCrab::new(dir.path().to_string_lossy().into()).unwrap();
+        let draft = |t: &str, start: Option<&str>, end: Option<&str>| TaskDraft {
+            text: t.into(),
+            date: None,
+            start: start.map(Into::into),
+            end: end.map(Into::into),
+            priority: 0,
+        };
+        let r = mc
+            .add_task(
+                draft("Sunum", Some("09:00"), Some("10:30")),
+                "2026-12-16".into(),
+            )
+            .unwrap();
+        assert_eq!(r.path, "Journal/2026-12-16.md");
+        assert!(!r.sent);
+        let day = mc.day("2026-12-16".into());
+        assert_eq!(day.today.len(), 1);
+        let big = day.today[0].clone();
+        assert_eq!(big.time.as_deref(), Some("09:00"));
+        assert_eq!(big.end.as_deref(), Some("10:30"));
+        assert_eq!(big.text, "Sunum");
+        let pref = TaskRef {
+            path: big.path.clone(),
+            line: big.line,
+            raw: big.raw.clone(),
+        };
+        mc.add_subtask(pref.clone(), draft("Slaytlar", None, None))
+            .unwrap();
+        mc.add_subtask(pref.clone(), draft("Prova", None, None))
+            .unwrap();
+        let day = mc.day("2026-12-16".into());
+        assert_eq!(day.today.len(), 1, "undated subtasks stay under the parent");
+        assert_eq!(day.today[0].subtasks_total, 2);
+        let subs = mc.subtasks(big.path.clone(), big.line);
+        assert_eq!(
+            subs.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(),
+            ["Slaytlar", "Prova"]
+        );
+        assert_eq!(subs[0].date.as_deref(), Some("2026-12-16"));
+        assert_eq!(subs[0].depth, 1);
+        let s0 = &subs[0];
+        mc.update_task(
+            TaskRef {
+                path: s0.path.clone(),
+                line: s0.line,
+                raw: s0.raw.clone(),
+            },
+            TaskChange {
+                done: Some(true),
+                ..Default::default()
+            },
+            "2026-12-16".into(),
+        )
+        .unwrap();
+        let p = &mc.projects(false)[0];
+        assert_eq!((p.subtasks_done, p.subtasks_total), (1, 2));
+        let moved = mc.find_task(big.path.clone(), "Sunum".into(), 99).unwrap();
+        mc.update_task(
+            TaskRef {
+                path: moved.path.clone(),
+                line: moved.line,
+                raw: moved.raw.clone(),
+            },
+            TaskChange {
+                start: Some("14:00".into()),
+                end: Some("15:00".into()),
+                date: Some("2026-12-17".into()),
+                ..Default::default()
+            },
+            "2026-12-16".into(),
+        )
+        .unwrap();
+        let ag = mc.agenda("2026-12-17".into(), "2026-12-17".into(), true);
+        assert_eq!(ag.len(), 1);
+        assert_eq!(ag[0].raw, "- [ ] 14:00 - 15:00 Sunum 📅 2026-12-17");
+        let t = mc.task_at(ag[0].path.clone(), ag[0].line).unwrap();
+        mc.delete_task(
+            TaskRef {
+                path: t.path,
+                line: t.line,
+                raw: t.raw,
+            },
+            true,
+        )
+        .unwrap();
+        assert!(
+            mc.agenda("2026-12-16".into(), "2026-12-17".into(), true)
+                .is_empty()
+        );
+        let content = mc.store.read_note("Journal/2026-12-16.md").unwrap();
+        assert_eq!(content, "# 2026-12-16\n\n## Tasks\n\n");
+        assert_eq!(mc.status().pending, 6);
+    }
+
+    #[test]
+    fn appends_under_the_tasks_heading() {
+        let c = "# D\n\n## Tasks\n\n- [ ] a\n\n## Notes\ntext\n";
+        assert_eq!(
+            append_under(Some(c), "D", "- [ ] b", "Tasks"),
+            "# D\n\n## Tasks\n\n- [ ] a\n- [ ] b\n\n## Notes\ntext\n"
+        );
+        assert_eq!(
+            append_under(Some("# D\n"), "D", "- [ ] b", "Tasks"),
+            "# D\n\n## Tasks\n\n- [ ] b\n"
+        );
     }
 }

@@ -36,6 +36,13 @@ pub enum Pending {
         path: String,
         content: String,
     },
+    /// A task change already made on the device, sent as the same server call
+    /// (`/tasks`, `/tasks/edit`, `/tasks/delete`). `path` is the note it touches.
+    Api {
+        endpoint: String,
+        path: String,
+        body: serde_json::Value,
+    },
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -48,6 +55,10 @@ pub struct State {
     pub notes: BTreeMap<String, Entry>,
     #[serde(default)]
     pub pending: Vec<Pending>,
+    /// Version of the task parser the stored tasks came from; older ones are parsed
+    /// again from the notes on the device when the app starts.
+    #[serde(default)]
+    pub tasks_version: u32,
 }
 
 fn journal() -> String {

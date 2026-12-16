@@ -182,6 +182,11 @@ impl Client {
         .map(|_| ())
     }
 
+    /// A task call (`/tasks`, `/tasks/edit`, `/tasks/delete`) with a ready JSON body.
+    pub fn task_call(&self, endpoint: &str, body: &Value) -> Result<(), CoreError> {
+        self.post_json(endpoint, body).map(|_| ())
+    }
+
     /// Creates a note; returns the path the server stored it under.
     pub fn create_note(&self, path: &str, content: &str) -> Result<String, CoreError> {
         let v = self.post_json(
