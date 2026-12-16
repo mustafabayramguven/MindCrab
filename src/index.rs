@@ -65,6 +65,8 @@ pub struct Index {
     pub needs_reindex: bool,
     /// Bumped whenever stored vectors may have changed (for the in-memory vector cache).
     pub vec_gen: u64,
+    /// `Memory/`: notes below it hold memory records (see `memory.rs`).
+    pub(crate) memory_prefix: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -262,6 +264,18 @@ impl Index {
                 [],
             )?;
         }
+        if !has_col("pending_facts", "meta")? {
+            conn.execute(
+                "ALTER TABLE pending_facts ADD COLUMN meta TEXT NOT NULL DEFAULT '{}'",
+                [],
+            )?;
+        }
+        if !has_col("connections", "auto_capture")? {
+            conn.execute(
+                "ALTER TABLE connections ADD COLUMN auto_capture INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
         if !has_col("links", "stem")? {
             conn.execute(
                 "ALTER TABLE links ADD COLUMN stem TEXT NOT NULL DEFAULT ''",
@@ -292,12 +306,14 @@ impl Index {
             resolver_cache: std::cell::RefCell::new(None),
             vec_gen: 0,
             needs_reindex: ver < SCHEMA_VERSION,
+            memory_prefix: "Memory/".into(),
         };
         if empty == 0 && me.needs_reindex {
             me.mark_reindexed()?; // fresh database: nothing to migrate
         }
         me.ensure_store_indexes()?;
         me.migrate()?;
+        me.memory_migrate()?;
         Ok(me)
     }
 
@@ -403,9 +419,12 @@ impl Index {
         tx.execute("UPDATE chunks SET path=?2 WHERE path=?1", params![from, to])?;
         tx.execute("DELETE FROM notes_fts WHERE path=?1", [from])?;
         tx.execute("DELETE FROM notes WHERE path=?1", [from])?;
+        // Memory records leave the old path first, so a `since` read sees them
+        // removed there and then present at the new path (not the other way round).
+        crate::memory::sync_note(&tx, from, None, &self.memory_prefix, p.private)?;
         // Forced so everything derived from the path is rebuilt; chunks whose text did not
         // change keep their vectors.
-        Self::apply(&tx, p, source, true)?;
+        Self::apply(&tx, p, source, true, &self.memory_prefix)?;
         tx.commit()?;
         self.after_apply(true, true);
         Ok(())
@@ -472,7 +491,8 @@ impl Index {
         }
         let p = prepare(path, content.to_string(), size, mtime, self.chunking);
         let tx = self.conn.transaction()?;
-        let (changed, new_path) = Self::apply(&tx, &p, source, self.needs_reindex)?;
+        let (changed, new_path) =
+            Self::apply(&tx, &p, source, self.needs_reindex, &self.memory_prefix)?;
         tx.commit()?;
         self.after_apply(changed, new_path);
         Ok(changed)
@@ -484,7 +504,7 @@ impl Index {
         let mut changed = 0;
         let mut new_paths = false;
         for p in items {
-            let (c, n) = Self::apply(&tx, p, source, self.needs_reindex)?;
+            let (c, n) = Self::apply(&tx, p, source, self.needs_reindex, &self.memory_prefix)?;
             changed += c as usize;
             new_paths |= n;
         }
@@ -508,6 +528,7 @@ impl Index {
         p: &Prepared,
         source: &str,
         force: bool,
+        memory_prefix: &str,
     ) -> Result<(bool, bool)> {
         let path = p.path.as_str();
         let old: Option<(String, String)> = tx
@@ -581,6 +602,7 @@ impl Index {
         if let Some(chunks) = &p.chunks {
             write_chunks(tx, path, chunks)?;
         }
+        crate::memory::sync_note(tx, path, Some(&p.content), memory_prefix, p.private)?;
         Ok((true, old.is_none()))
     }
 
@@ -645,6 +667,13 @@ impl Index {
                 params![path, c, h, now_ms(), format!("{source} (deleted)")],
             )?;
         }
+        let private: bool = tx
+            .query_row("SELECT private FROM notes WHERE path=?1", [path], |r| {
+                r.get(0)
+            })
+            .optional()?
+            .unwrap_or(false);
+        crate::memory::sync_note(&tx, path, None, &self.memory_prefix, private)?;
         tx.execute("DELETE FROM notes_fts WHERE path=?1", [path])?;
         tx.execute("DELETE FROM notes WHERE path=?1", [path])?;
         tx.commit()?;

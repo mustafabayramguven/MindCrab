@@ -223,13 +223,17 @@ export function createViews(h) {
     let facts = [], rev = null;
     try { [{ facts }, rev] = await Promise.all([api("GET", "/api/pending"), api("GET", "/api/memory-review")]); } catch (e) { if (live()) fail(e); return; }
     if (!live()) return;
-    const factCard = (f) => `<div class="review-card" data-id="${f.id}">
+    const why = (m) => m.reason === "conflict" ? t("rev.conflict", { id: m.similar }) : m.reason === "inference" ? t("rev.inference") : "";
+    const factCard = (f) => { const m = f.meta || {}; return `<div class="review-card" data-id="${f.id}">
       <textarea rows="2">${esc(f.fact)}</textarea>
       <div class="meta"><span class="badge ai">${esc(f.source.replace(/^mcp:/, ""))}</span><span>${esc(fmtTime(f.ts))}</span>
-        <span>${esc(t("rev.topic"))}:</span><input value="${esc(f.topic || "Inbox")}">
+        <span>${esc(t("rev.topic"))}:</span><input value="${esc(f.topic || m.project || "Inbox")}">
+        ${m.kind && m.kind !== "fact" ? `<span class="pill">${esc(m.kind)}</span>` : ""}${m.project ? `<span class="pill">@${esc(m.project)}</span>` : ""}
         ${f.tags.map((x) => `<span class="pill">#${esc(x)}</span>`).join("")}</div>
+      ${why(m) ? `<p class="body-small muted">${esc(why(m))}</p>` : ""}
       <div class="acts"><button class="btn text" data-r="reject">${I("close")}${esc(t("rev.reject"))}</button>
-        <button class="btn filled" data-r="approve">${I("check")}${esc(t("rev.approve"))}</button></div></div>`;
+        ${m.similar ? `<button class="btn tonal" data-r="replace">${I("compare_arrows")}${esc(t("rev.replace"))}</button>` : ""}
+        <button class="btn filled" data-r="approve">${I("check")}${esc(t("rev.approve"))}</button></div></div>`; };
     const factBox = (f) => `<div class="fact">${esc(f.text)}<small>${esc(f.path)}:${f.line}${f.date ? " · " + esc(f.date) : ""}</small></div>`;
     const dups = rev.duplicates || [];
     page().innerHTML = `
@@ -247,8 +251,8 @@ export function createViews(h) {
       if (r) {
         const card = r.closest(".review-card"), id = card.dataset.id;
         try {
-          if (r.dataset.r === "approve") {
-            await api("POST", `/api/pending/${id}/approve`, { fact: card.querySelector("textarea").value, topic: card.querySelector("input").value });
+          if (r.dataset.r === "approve" || r.dataset.r === "replace") {
+            await api("POST", `/api/pending/${id}/approve`, { fact: card.querySelector("textarea").value, topic: card.querySelector("input").value, replace: r.dataset.r === "replace" });
             toast(t("rev.approved"));
           } else { await api("POST", `/api/pending/${id}/reject`); toast(t("rev.rejected")); }
         } catch (er) { fail(er); }
@@ -288,7 +292,7 @@ export function createViews(h) {
       const { connections } = await api("GET", "/api/connections");
       box.innerHTML = connections.length ? connections.map((c) => `<div class="conn-item" data-id="${c.id}">
           ${I(c.read_only ? "visibility" : "smart_toy")}
-          <div class="ci"><b>${esc(c.name)}</b><span>${esc(c.folders.length ? c.folders.join(", ") : "—")} · ${c.read_only ? esc(t("conn.readOnly")) + " · " : ""}${c.review ? esc(t("conn.review")) + " · " : ""}${esc(c.last_used ? t("settings.connUsed", { t: fmtTime(c.last_used) }) : t("settings.connNever"))} · ${esc(c.token_hint)}</span></div>
+          <div class="ci"><b>${esc(c.name)}</b><span>${esc(c.folders.length ? c.folders.join(", ") : "—")} · ${c.read_only ? esc(t("conn.readOnly")) + " · " : ""}${c.review ? esc(t("conn.review")) + " · " : ""}${c.auto_capture ? esc(t("conn.auto")) + " · " : ""}${esc(c.last_used ? t("settings.connUsed", { t: fmtTime(c.last_used) }) : t("settings.connNever"))} · ${esc(c.token_hint)}</span></div>
           <button class="icon-btn small" data-c="edit">${I("edit")}</button>
           <button class="icon-btn small" data-c="del">${I("delete")}</button></div>`).join("")
         : `<p class="body-small muted">${esc(t("settings.connNone"))}</p>`;
@@ -316,6 +320,7 @@ export function createViews(h) {
     $("#conn-folders").value = c?.folders.join(", ") || "";
     $("#conn-readonly").checked = !!c?.read_only;
     $("#conn-review").checked = !!c?.review;
+    $("#conn-auto").checked = !!c?.auto_capture;
     clearToken();
     $("#conn-ok").hidden = false;
     let created = false, busy = false;
@@ -330,6 +335,7 @@ export function createViews(h) {
         folders: $("#conn-folders").value.split(",").map((x) => x.trim()).filter(Boolean),
         read_only: $("#conn-readonly").checked,
         review: $("#conn-review").checked,
+        auto_capture: $("#conn-auto").checked,
       };
       try {
         if (c) { await api("PUT", `/api/connections/${c.id}`, body); d.close(); }

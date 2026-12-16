@@ -6,7 +6,6 @@ use crate::scope::{Ignore, Scope};
 use crate::store::{Activity, Connection, PendingFact, TaskRow};
 use crate::vault::Vault;
 use crate::{bases, note, review, tasks};
-use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -28,6 +27,15 @@ impl AiView {
             && self.scope.folder_allowed(path)
     }
 
+    /// Notes below `prefix` hidden by their own frontmatter (`ai: false` …).
+    pub fn private_under(&self, prefix: &str) -> Vec<String> {
+        self.private
+            .iter()
+            .filter(|p| p.starts_with(prefix))
+            .cloned()
+            .collect()
+    }
+
     /// Writable = readable, inside the scope and the connection isn't read-only.
     pub fn can_write(&self, path: &str) -> bool {
         !self.scope.read_only
@@ -35,13 +43,6 @@ impl AiView {
             && self.scope.folder_allowed(path)
             && !self.private.contains(path)
     }
-}
-
-#[derive(Debug, Serialize)]
-pub struct RememberOutcome {
-    pub queued: bool,
-    pub path: Option<String>,
-    pub pending_id: Option<i64>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -168,6 +169,7 @@ impl App {
         name: &str,
         read_only: bool,
         review: bool,
+        auto_capture: bool,
         folders: &[String],
     ) -> AResult<(i64, String)> {
         let name = clean_name(name)?;
@@ -175,9 +177,9 @@ impl App {
         let mut buf = [0u8; 24];
         getrandom::fill(&mut buf).map_err(|e| anyhow::anyhow!("random: {e}"))?;
         let token = format!("mcc_{}", hex::encode(buf));
-        let id = self
-            .idx()
-            .add_connection(&name, &token, read_only, review, &folders)?;
+        let id =
+            self.idx()
+                .add_connection(&name, &token, read_only, review, auto_capture, &folders)?;
         Ok((id, token))
     }
 
@@ -187,6 +189,7 @@ impl App {
         name: &str,
         read_only: bool,
         review: bool,
+        auto_capture: bool,
         folders: &[String],
     ) -> AResult<()> {
         let ok = self.idx().update_connection(
@@ -194,6 +197,7 @@ impl App {
             &clean_name(name)?,
             read_only,
             review,
+            auto_capture,
             &clean_folders(folders)?,
         )?;
         if ok {
@@ -299,43 +303,18 @@ impl App {
 
     // ------------------------------------------------------------ fact review
 
-    /// `remember`, or park the fact for the user's approval when `review` is on.
-    pub fn remember_or_queue(
-        &self,
-        fact: &str,
-        topic: Option<&str>,
-        tags: &[String],
-        source: &str,
-        review: bool,
-    ) -> AResult<RememberOutcome> {
-        if fact.trim().is_empty() {
-            return Err(AppError::BadRequest("fact must not be empty".into()));
-        }
-        if review {
-            let id = self.idx().add_pending(source, topic, fact.trim(), tags)?;
-            return Ok(RememberOutcome {
-                queued: true,
-                path: None,
-                pending_id: Some(id),
-            });
-        }
-        let r = self.remember(fact, topic, tags, source)?;
-        Ok(RememberOutcome {
-            queued: false,
-            path: Some(r.path),
-            pending_id: None,
-        })
-    }
-
     pub fn pending_facts(&self) -> AResult<Vec<PendingFact>> {
         Ok(self.idx().pending()?)
     }
 
+    /// Saves a pending fact (optionally edited, moved to another topic, or — when it
+    /// was queued as a possible contradiction — replacing the similar record).
     pub fn approve_fact(
         &self,
         id: i64,
         edited: Option<&str>,
         topic: Option<&str>,
+        replace: bool,
     ) -> AResult<WriteResult> {
         let f = self
             .idx()
@@ -351,13 +330,62 @@ impl App {
             .filter(|t| !t.is_empty())
             .map(String::from)
             .or(f.topic.clone());
-        match self.remember(&text, topic.as_deref(), &f.tags, &f.source) {
-            Ok(r) => Ok(r),
+        let m = |k: &str| f.meta.get(k).and_then(Value::as_str).map(String::from);
+        let input = crate::memory::MemInput {
+            fact: text,
+            topic: topic.clone(),
+            tags: f.tags.clone(),
+            kind: m("kind"),
+            key: m("key"),
+            project: m("project"),
+            until: m("until"),
+            supersedes: if replace {
+                m("similar").or(m("supersedes"))
+            } else {
+                m("supersedes")
+            },
+            source: f.source.clone(),
+        };
+        let put_back = || {
+            let _ = self.idx().add_pending_meta(
+                &f.source,
+                f.topic.as_deref(),
+                &f.fact,
+                &f.tags,
+                &f.meta,
+            );
+        };
+        match self.remember_record(&input, None, false, true) {
+            Ok(crate::memory::MemOutcome::Saved { path, .. }) => {
+                let hash = crate::index::hash(&self.vault.read(&path)?);
+                Ok(WriteResult {
+                    path,
+                    hash,
+                    created: false,
+                })
+            }
+            Ok(crate::memory::MemOutcome::Duplicate { id }) => {
+                let path = self
+                    .idx()
+                    .memory_by_id(&id)?
+                    .into_iter()
+                    .next()
+                    .map(|r| r.path)
+                    .unwrap_or_else(|| self.memory_topic_path(topic.as_deref()));
+                let hash = crate::index::hash(&self.vault.read(&path).unwrap_or_default());
+                Ok(WriteResult {
+                    path,
+                    hash,
+                    created: false,
+                })
+            }
+            Ok(crate::memory::MemOutcome::Queued { .. }) => {
+                put_back();
+                Err(AppError::Conflict("could not save the fact".into()))
+            }
             Err(e) => {
                 // Put it back so nothing is lost.
-                let _ = self
-                    .idx()
-                    .add_pending(&f.source, f.topic.as_deref(), &f.fact, &f.tags);
+                put_back();
                 Err(e)
             }
         }
@@ -699,6 +727,7 @@ mod tests {
             name: "g".into(),
             read_only: true,
             review: false,
+            auto_capture: false,
             folders: vec!["Projeler".into()],
         };
         let v = a.ai_view(s).unwrap();
@@ -822,12 +851,18 @@ mod tests {
     #[test]
     fn review_queue_tasks_bases() {
         let (_d, a) = app();
-        let o = a
-            .remember_or_queue("Kahve sever", Some("Tercihler"), &[], "mcp:x", true)
-            .unwrap();
-        assert!(o.queued);
+        let input = crate::memory::MemInput {
+            fact: "Kahve sever".into(),
+            topic: Some("Tercihler".into()),
+            source: "mcp:x".into(),
+            ..Default::default()
+        };
+        let o = a.remember_record(&input, None, true, false).unwrap();
+        let crate::memory::MemOutcome::Queued { pending_id, .. } = o else {
+            panic!("{o:?}")
+        };
         assert!(!a.vault.exists("Memory/Tercihler.md"));
-        a.approve_fact(o.pending_id.unwrap(), Some("Şekersiz kahve sever"), None)
+        a.approve_fact(pending_id, Some("Şekersiz kahve sever"), None, false)
             .unwrap();
         assert!(
             a.read_note("Memory/Tercihler.md")

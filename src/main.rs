@@ -7,6 +7,7 @@ mod export;
 mod features;
 mod index;
 mod mcp;
+mod memory;
 mod note;
 mod render;
 mod review;
@@ -62,6 +63,26 @@ struct Cli {
     /// Facts saved with `remember` over the main MCP token wait for approval in the web UI.
     #[arg(long, env = "MINDCRAB_REVIEW_REMEMBER", global = true, value_parser = BoolishValueParser::new())]
     review_remember: bool,
+    /// Over the main MCP token (and stdio) the AI may save important facts on its
+    /// own, not only when asked. Named connections have their own switch.
+    #[arg(long, env = "MINDCRAB_AUTO_CAPTURE", global = true, value_parser = BoolishValueParser::new())]
+    auto_capture: bool,
+    /// Token budget of a memory_overview read (estimated locally).
+    #[arg(
+        long,
+        env = "MINDCRAB_MEMORY_BUDGET",
+        default_value_t = 400,
+        global = true
+    )]
+    memory_budget: usize,
+    /// Records returned by a memory_overview read.
+    #[arg(
+        long,
+        env = "MINDCRAB_MEMORY_LIMIT",
+        default_value_t = 5,
+        global = true
+    )]
+    memory_limit: usize,
     /// Mark the login cookie Secure (set this when served over HTTPS).
     #[arg(long, env = "MINDCRAB_COOKIE_SECURE", global = true, value_parser = BoolishValueParser::new())]
     cookie_secure: bool,
@@ -167,6 +188,8 @@ fn main() -> Result<()> {
         daily_dir: cli.daily_dir.trim_matches('/').to_string(),
         memory_dir: cli.memory_dir.trim_matches('/').to_string(),
         templates_dir: cli.templates_dir.trim_matches('/').to_string(),
+        memory_budget: cli.memory_budget.clamp(50, 8000),
+        memory_limit: cli.memory_limit.clamp(1, 50),
         ..Default::default()
     };
     let embedder = match (
@@ -216,7 +239,12 @@ fn main() -> Result<()> {
         }
         Cmd::Mcp => {
             app.full_sync()?;
-            stdio(app, cli.mcp_read_only, cli.review_remember)
+            stdio(
+                app,
+                cli.mcp_read_only,
+                cli.review_remember,
+                cli.auto_capture,
+            )
         }
         Cmd::Serve => {
             let (changed, removed) = app.full_sync()?;
@@ -241,6 +269,7 @@ fn main() -> Result<()> {
                 mcp_token,
                 mcp_read_only: cli.mcp_read_only,
                 mcp_review: cli.review_remember,
+                mcp_auto_capture: cli.auto_capture,
                 cookie_secure: cli.cookie_secure,
             };
             let router = server::router(server::shared(app, cfg));
@@ -283,8 +312,11 @@ async fn shutdown() {
 }
 
 /// Newline-delimited JSON-RPC over stdio.
-fn stdio(app: Arc<App>, read_only: bool, review: bool) -> Result<()> {
-    let mut session = mcp::Session::new(scope::Scope::full("stdio", read_only, review), false);
+fn stdio(app: Arc<App>, read_only: bool, review: bool, auto_capture: bool) -> Result<()> {
+    let mut session = mcp::Session::new(
+        scope::Scope::full("stdio", read_only, review).with_auto_capture(auto_capture),
+        false,
+    );
     session.client = "stdio".into();
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout().lock();

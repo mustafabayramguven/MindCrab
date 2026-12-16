@@ -30,6 +30,10 @@ pub struct Settings {
     pub memory_dir: String,
     pub attachments_dir: String,
     pub templates_dir: String,
+    /// Default token budget of a memory read (`memory_overview` with a topic/query).
+    pub memory_budget: usize,
+    /// Default number of records in a memory read.
+    pub memory_limit: usize,
 }
 
 impl Default for Settings {
@@ -39,6 +43,8 @@ impl Default for Settings {
             memory_dir: "Memory".into(),
             attachments_dir: "attachments".into(),
             templates_dir: "Templates".into(),
+            memory_budget: 400,
+            memory_limit: 5,
         }
     }
 }
@@ -122,7 +128,8 @@ impl App {
         let vault = Vault::open(vault_dir)?;
         let data_dir = data_dir.unwrap_or_else(|| vault.root().join(".mindcrab"));
         std::fs::create_dir_all(&data_dir)?;
-        let index = Index::open(&data_dir.join("index.db"))?;
+        let mut index = Index::open(&data_dir.join("index.db"))?;
+        index.set_memory_dir(&settings.memory_dir)?;
         Ok(Self {
             vault,
             index: Mutex::new(index),
@@ -836,7 +843,9 @@ impl App {
         Ok(path)
     }
 
-    /// Stores a fact in the memory folder (`Memory/<topic>.md`).
+    /// Appends a plain fact to `Memory/<topic>.md` (no duplicate check, no
+    /// queue): a test helper; MCP and the web UI go through `remember_record`.
+    #[cfg(test)]
     pub fn remember(
         &self,
         fact: &str,
@@ -867,20 +876,24 @@ impl App {
             self.settings.memory_dir,
             topic_clean.trim_start_matches('.')
         );
-        if !self.vault.exists(&path) {
-            let body = format!("---\ntags: [memory]\n---\n# {topic}\n\n");
-            let _ = self.create_note(&path, &body, source);
-        }
-        let date = chrono::Local::now().format("%Y-%m-%d");
         let who = source.strip_prefix("mcp:").unwrap_or(source);
-        let tag_str: String = tags
-            .iter()
-            .map(|t| t.trim().trim_start_matches('#'))
-            .filter(|t| !t.is_empty())
-            .map(|t| format!(" #{}", t.replace(' ', "-")))
-            .collect();
-        let line = format!("- {}{tag_str} — _{date}, {who}_", fact.replace('\n', " "));
-        self.append(&path, &line, None, source)
+        let id = self.new_memory_id()?;
+        let line = crate::memory::new_line(&id, fact, tags, who, "fact", None, None, None, None);
+        let _w = self.wlock();
+        let existed = self.vault.exists(&path);
+        let content = if existed {
+            self.vault.read(&path)?
+        } else {
+            format!("---\ntags: [memory]\n---\n# {topic}\n\n")
+        };
+        // Before a History section, if the note has one.
+        let new = crate::memory::insert_active(&content, &line);
+        let hash = self.persist(&path, &new, source)?;
+        Ok(WriteResult {
+            path,
+            hash,
+            created: !existed,
+        })
     }
 
     pub fn upload(&self, name: &str, bytes: &[u8]) -> AResult<String> {

@@ -37,6 +37,8 @@ pub struct PendingFact {
     pub topic: Option<String>,
     pub fact: String,
     pub tags: Vec<String>,
+    /// Memory metadata (kind, key, project, why it waits: review / conflict / inference).
+    pub meta: serde_json::Value,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -46,6 +48,8 @@ pub struct Connection {
     pub token_hint: String,
     pub read_only: bool,
     pub review: bool,
+    /// The AI may save important facts on its own (not only when asked).
+    pub auto_capture: bool,
     pub folders: Vec<String>,
     pub created: i64,
     pub last_used: Option<i64>,
@@ -264,6 +268,7 @@ impl Index {
 
     // ------------------------------------------------------------ pending facts
 
+    #[cfg(test)]
     pub fn add_pending(
         &self,
         source: &str,
@@ -271,15 +276,44 @@ impl Index {
         fact: &str,
         tags: &[String],
     ) -> Result<i64> {
+        self.add_pending_meta(source, topic, fact, tags, &serde_json::json!({}))
+    }
+
+    pub fn add_pending_meta(
+        &self,
+        source: &str,
+        topic: Option<&str>,
+        fact: &str,
+        tags: &[String],
+        meta: &serde_json::Value,
+    ) -> Result<i64> {
+        // Null fields are left out so the stored JSON stays small.
+        let meta = match meta {
+            serde_json::Value::Object(m) => serde_json::Value::Object(
+                m.iter()
+                    .filter(|(_, v)| !v.is_null())
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect(),
+            ),
+            v => v.clone(),
+        };
         self.conn.execute(
-            "INSERT INTO pending_facts(ts,source,topic,fact,tags) VALUES(?1,?2,?3,?4,?5)",
-            params![now_ms(), source, topic, fact, serde_json::to_string(tags)?],
+            "INSERT INTO pending_facts(ts,source,topic,fact,tags,meta) VALUES(?1,?2,?3,?4,?5,?6)",
+            params![
+                now_ms(),
+                source,
+                topic,
+                fact,
+                serde_json::to_string(tags)?,
+                meta.to_string()
+            ],
         )?;
         Ok(self.conn.last_insert_rowid())
     }
 
     fn row_pending(r: &rusqlite::Row) -> rusqlite::Result<PendingFact> {
         let tags: String = r.get(5)?;
+        let meta: String = r.get(6)?;
         Ok(PendingFact {
             id: r.get(0)?,
             ts: r.get(1)?,
@@ -287,13 +321,14 @@ impl Index {
             topic: r.get(3)?,
             fact: r.get(4)?,
             tags: serde_json::from_str(&tags).unwrap_or_default(),
+            meta: serde_json::from_str(&meta).unwrap_or_else(|_| serde_json::json!({})),
         })
     }
 
     pub fn pending(&self) -> Result<Vec<PendingFact>> {
         let mut st = self
             .conn
-            .prepare("SELECT id,ts,source,topic,fact,tags FROM pending_facts ORDER BY id")?;
+            .prepare("SELECT id,ts,source,topic,fact,tags,meta FROM pending_facts ORDER BY id")?;
         Ok(st
             .query_map([], Self::row_pending)?
             .collect::<Result<_, _>>()?)
@@ -303,7 +338,7 @@ impl Index {
         let f = self
             .conn
             .query_row(
-                "SELECT id,ts,source,topic,fact,tags FROM pending_facts WHERE id=?1",
+                "SELECT id,ts,source,topic,fact,tags,meta FROM pending_facts WHERE id=?1",
                 [id],
                 Self::row_pending,
             )
@@ -329,12 +364,13 @@ impl Index {
         token: &str,
         read_only: bool,
         review: bool,
+        auto_capture: bool,
         folders: &[String],
     ) -> Result<i64> {
         let hint = format!("…{}", &token[token.len().saturating_sub(4)..]);
         self.conn.execute(
-            "INSERT INTO connections(name,token_hash,token_hint,read_only,review,folders,created) VALUES(?1,?2,?3,?4,?5,?6,?7)",
-            params![name, token_hash(token), hint, read_only, review, serde_json::to_string(folders)?, now_ms()],
+            "INSERT INTO connections(name,token_hash,token_hint,read_only,review,folders,created,auto_capture) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![name, token_hash(token), hint, read_only, review, serde_json::to_string(folders)?, now_ms(), auto_capture],
         )?;
         Ok(self.conn.last_insert_rowid())
     }
@@ -345,11 +381,12 @@ impl Index {
         name: &str,
         read_only: bool,
         review: bool,
+        auto_capture: bool,
         folders: &[String],
     ) -> Result<bool> {
         Ok(self.conn.execute(
-            "UPDATE connections SET name=?2, read_only=?3, review=?4, folders=?5 WHERE id=?1",
-            params![id, name, read_only, review, serde_json::to_string(folders)?],
+            "UPDATE connections SET name=?2, read_only=?3, review=?4, folders=?5, auto_capture=?6 WHERE id=?1",
+            params![id, name, read_only, review, serde_json::to_string(folders)?, auto_capture],
         )? > 0)
     }
 
@@ -368,6 +405,7 @@ impl Index {
             token_hint: r.get(2)?,
             read_only: r.get(3)?,
             review: r.get(4)?,
+            auto_capture: r.get(9)?,
             folders: serde_json::from_str(&folders).unwrap_or_default(),
             created: r.get(7)?,
             last_used: r.get(8)?,
@@ -376,7 +414,7 @@ impl Index {
 
     pub fn connections(&self) -> Result<Vec<Connection>> {
         let mut st = self.conn.prepare(
-            "SELECT id,name,token_hint,read_only,review,token_hash,folders,created,last_used FROM connections ORDER BY id",
+            "SELECT id,name,token_hint,read_only,review,token_hash,folders,created,last_used,auto_capture FROM connections ORDER BY id",
         )?;
         Ok(st
             .query_map([], Self::row_conn)?
@@ -389,7 +427,7 @@ impl Index {
         let c = self
             .conn
             .query_row(
-                "SELECT id,name,token_hint,read_only,review,token_hash,folders,created,last_used FROM connections WHERE token_hash=?1",
+                "SELECT id,name,token_hint,read_only,review,token_hash,folders,created,last_used,auto_capture FROM connections WHERE token_hash=?1",
                 [token_hash(token)],
                 Self::row_conn,
             )
@@ -410,6 +448,7 @@ impl Index {
             name: c.name,
             read_only: c.read_only,
             review: c.review,
+            auto_capture: c.auto_capture,
             folders: c.folders,
         }))
     }
@@ -489,12 +528,13 @@ mod tests {
                 "mc_secret_token_1234",
                 true,
                 true,
+                true,
                 &["Projeler".into()],
             )
             .unwrap();
         let s = i.connection_scope("mc_secret_token_1234").unwrap().unwrap();
         assert_eq!(s.name, "gemini");
-        assert!(s.read_only && s.review);
+        assert!(s.read_only && s.review && s.auto_capture);
         assert!(i.connection_scope("wrong").unwrap().is_none());
         assert!(i.connections().unwrap()[0].last_used.is_some());
         assert_eq!(i.connections().unwrap()[0].token_hint, "…1234");
@@ -532,7 +572,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let i = Index::open(&d.path().join("i.db")).unwrap();
         let id = i
-            .add_connection("c", "mcc_token_abcd", false, false, &[])
+            .add_connection("c", "mcc_token_abcd", false, false, false, &[])
             .unwrap();
         let last = |i: &Index| i.connections().unwrap()[0].last_used;
         assert!(last(&i).is_none());

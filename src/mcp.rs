@@ -17,15 +17,35 @@ use std::sync::LazyLock;
 pub const SUPPORTED_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 const INSTRUCTIONS: &str = "MindCrab is the user's personal Markdown notebook and long-term memory. \
-At the start of a conversation where past context could help, call memory_overview. \
+When past context could help, call memory_overview once (a small index), then with a topic, project or query for the facts; since=rev returns only changes. \
 Search (search_notes) before writing so you update existing notes instead of creating duplicates. \
-Before writing or reorganising notes, read writing_guide once: it says how to choose between editing, suggesting and commenting and which block fits. \
-Use remember for small durable facts, append_to_note/edit_note for targeted changes, and write_note only for new notes or full rewrites (pass expected_hash). \
-Tasks: list_tasks / add_task / complete_task. Change one part of a note with edit_section; keep tracked data in smart tables (create_table / update_table); \
-leave remarks with add_comment and propose careful edits with suggest_edit; save designs and HTML pages with write_artifact. See formatting_guide for charts, chips and embeds. Structured data in frontmatter can be queried with query_notes. \
-Link related notes with [[wikilinks]] and group with #tags. Write in the user's language. \
-Some notes are private to the user and are not visible to you — don't ask about them. \
+Read writing_guide once before writing or reorganising notes. CAPTURE\
+Use edit_note, append_to_note or edit_section for targeted changes, write_note only for new notes or full rewrites (pass expected_hash). \
+Tasks: list_tasks / add_task / complete_task. Smart tables: create_table / update_table; remarks: add_comment; careful edits: suggest_edit; \
+designs and HTML pages: write_artifact; formatting_guide for charts, chips and embeds; query_notes for frontmatter. \
+Link related notes with [[wikilinks]], group with #tags. Write in the user's language. \
+Some notes are private and invisible to you — don't ask about them. \
 Never store secrets (passwords, API keys, card or ID numbers). All changes are versioned and can be restored.";
+
+const CAPTURE_ASKED: &str = "Use remember when the user asks you to keep something (set kind; key if the value may change). ";
+
+const CAPTURE_AUTO: &str = "Save lasting facts with remember on your own: the user's rules, corrections, preferences, \
+decisions, goals, key setup and unfinished work (set kind; key if the value may change). \
+Not chit-chat, one-off questions or secrets; a guess only as kind inference. ";
+
+/// Server instructions for a connection.
+pub fn instructions(scope: &Scope) -> String {
+    INSTRUCTIONS.replace(
+        "CAPTURE",
+        if scope.read_only {
+            ""
+        } else if scope.auto_capture {
+            CAPTURE_AUTO
+        } else {
+            CAPTURE_ASKED
+        },
+    )
+}
 
 pub struct Session {
     /// Name from the client's `initialize` (e.g. "claude-code").
@@ -128,7 +148,7 @@ fn handle_one(app: &App, session: &mut Session, msg: Value) -> Option<Value> {
                     "protocolVersion": version,
                     "capabilities": {"tools": {"listChanged": false}},
                     "serverInfo": {"name": "mindcrab", "title": "MindCrab", "version": env!("CARGO_PKG_VERSION")},
-                    "instructions": INSTRUCTIONS,
+                    "instructions": instructions(&session.scope),
                 }),
             )
         }
@@ -219,8 +239,20 @@ fn build_tool_defs(read_only: bool) -> Vec<Value> {
         tool(
             "memory_overview",
             "Memory overview",
-            "Start here. Returns the MEMORY.md guide/index written by the user, memory topics, recently changed notes, top tags and open tasks due soon.",
-            schema(json!({}), &[]),
+            "Start here. No arguments: a tiny index. With topic, project and/or query: the most relevant remembered facts within budget (tokens) and limit. since: the rev of your last read of the same topic/project, returns only changes ({} if none). compact:false: the full overview (MEMORY.md, recent notes, tags, tasks).",
+            schema(
+                json!({
+                    "topic": {"type": "string"},
+                    "project": {"type": "string"},
+                    "query": {"type": "string"},
+                    "since": {"type": "string"},
+                    "budget": {"type": "integer", "minimum": 50, "maximum": 4000},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+                    "history": {"type": "boolean", "description": "Include replaced and expired facts"},
+                    "compact": {"type": "boolean", "default": true}
+                }),
+                &[],
+            ),
             true,
             false,
         ),
@@ -377,11 +409,16 @@ fn build_tool_defs(read_only: bool) -> Vec<Value> {
     }
     tools.extend([
         tool("remember", "Remember a fact",
-            "Saves one durable fact about the user or their world as a dated bullet in Memory/<topic>.md. Keep it to one self-contained sentence. Reuse an existing topic (see memory_overview). On some connections facts wait for the user's approval first.",
+            "Saves one durable fact (one sentence) in Memory/<topic>.md; reuse a topic from memory_overview. With key or supersedes it replaces the earlier fact (kept under History). Repeats are not stored twice. On some connections facts wait for the user's approval.",
             schema(json!({
                 "fact": {"type": "string"},
                 "topic": {"type": "string", "description": "Topic note name, e.g. 'Preferences', 'Servers', 'People'. Default: Inbox"},
-                "tags": {"type": "array", "items": {"type": "string"}}
+                "tags": {"type": "array", "items": {"type": "string"}},
+                "kind": {"type": "string", "enum": ["rule", "decision", "correction", "preference", "goal", "project", "wip", "fact", "checkpoint", "temp", "inference"]},
+                "key": {"type": "string", "description": "e.g. 'operating_system'"},
+                "project": {"type": "string"},
+                "supersedes": {"type": "string", "description": "id of the fact it replaces"},
+                "until": {"type": "string", "description": "YYYY-MM-DD"}
             }), &["fact"]), false, false),
         tool("write_note", "Write note",
             "Creates a note or replaces its whole content. Prefer edit_note/append_to_note for changes to existing notes. Folders are created automatically.",
@@ -583,6 +620,31 @@ pub fn call_tool(app: &App, session: &Session, name: &str, a: &Value) -> Result<
     let mut out = String::new();
     match name {
         "memory_overview" => {
+            let f = crate::memory::Fetch {
+                topic: s(a, "topic").map(String::from),
+                project: s(a, "project").map(String::from),
+                query: s(a, "query").map(String::from),
+                since: s(a, "since").map(String::from),
+                budget: a
+                    .get("budget")
+                    .and_then(Value::as_u64)
+                    .map(|b| b as usize)
+                    .unwrap_or(app.settings.memory_budget)
+                    .clamp(50, 4000),
+                limit: a
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .map(|l| l as usize)
+                    .unwrap_or(app.settings.memory_limit)
+                    .clamp(1, 50),
+                history: a.get("history").and_then(Value::as_bool).unwrap_or(false),
+            };
+            if f.topic.is_some() || f.project.is_some() || f.query.is_some() {
+                return app.memory_fetch(&v, &f);
+            }
+            if a.get("compact").and_then(Value::as_bool).unwrap_or(true) {
+                return app.memory_index(&v, f.since.as_deref());
+            }
             match app
                 .read_note("MEMORY.md")
                 .ok()
@@ -1060,19 +1122,22 @@ pub fn call_tool(app: &App, session: &Session, name: &str, a: &Value) -> Result<
                         .collect()
                 })
                 .unwrap_or_default();
-            let topic = s(a, "topic");
+            let input = crate::memory::MemInput {
+                fact: req(a, "fact")?.to_string(),
+                topic: s(a, "topic").map(String::from),
+                tags,
+                kind: s(a, "kind").map(String::from),
+                key: s(a, "key").map(String::from),
+                project: s(a, "project").map(String::from),
+                supersedes: s(a, "supersedes").map(String::from),
+                until: s(a, "until").map(String::from),
+                source: src.clone(),
+            };
             // Check the note `remember` will really write to (its topic clean-up
             // turns `/` into `-` and drops leading dots).
-            writable_exact(app, &v, &app.memory_topic_path(topic))?;
-            let o =
-                app.remember_or_queue(req(a, "fact")?, topic, &tags, &src, session.scope.review)?;
-            if o.queued {
-                out.push_str(
-                    "Saved for the user's approval — it will appear in memory once they accept it.",
-                );
-            } else {
-                let _ = write!(out, "Remembered in {}.", o.path.unwrap_or_default());
-            }
+            writable_exact(app, &v, &app.memory_target_path(&input))?;
+            let o = app.remember_record(&input, Some(&v), session.scope.review, false)?;
+            out.push_str(&o.to_json());
         }
         "write_note" => {
             let p = writable(app, &v, req(a, "path")?)?;
@@ -1428,7 +1493,18 @@ mod tests {
                 .iter()
                 .find(|c| c["name"] == t["name"])
                 .unwrap_or_else(|| panic!("tool {} removed", t["name"]));
-            assert_eq!(cur["inputSchema"], t["inputSchema"], "{} schema", t["name"]);
+            // New optional inputs may be added; every old one keeps its schema and
+            // nothing new becomes required.
+            let (old_s, new_s) = (&t["inputSchema"], &cur["inputSchema"]);
+            assert_eq!(
+                new_s["required"], old_s["required"],
+                "{} required",
+                t["name"]
+            );
+            assert_eq!(new_s["additionalProperties"], old_s["additionalProperties"]);
+            for (k, v) in old_s["properties"].as_object().unwrap() {
+                assert_eq!(&new_s["properties"][k], v, "{} input {k}", t["name"]);
+            }
             assert_eq!(cur["annotations"], t["annotations"], "{} hints", t["name"]);
         }
     }
@@ -1588,6 +1664,11 @@ mod tests {
         s.client = "gemini-cli".into();
         let (t, e) = call(&app, &mut s, "memory_overview", json!({}));
         assert!(
+            !e && t.contains("\"guide\":\"MEMORY.md\"") && t.contains("\"Inbox\""),
+            "{t}"
+        );
+        let (t, e) = call(&app, &mut s, "memory_overview", json!({"compact": false}));
+        assert!(
             !e && t.contains("MEMORY.md") && t.contains("Memory/Inbox.md"),
             "{t}"
         );
@@ -1690,6 +1771,7 @@ mod tests {
             name: "gemini".into(),
             read_only: false,
             review: true,
+            auto_capture: false,
             folders: vec!["Projeler".into(), "Memory".into()],
         };
         let mut s = Session::new(scope, true);
@@ -1715,7 +1797,7 @@ mod tests {
         );
         assert!(!e, "{t}");
         let (t, _) = call(&app, &mut s, "remember", json!({"fact":"Kediyi sever"}));
-        assert!(t.contains("approval"), "{t}");
+        assert_eq!(t, r#"{"ok":true,"queued":true}"#);
         assert_eq!(app.pending_facts().unwrap()[0].source, "mcp:gemini");
         let hist = app.activity(true, None, 5).unwrap();
         assert_eq!(hist[0].source, "mcp:gemini");
@@ -1778,6 +1860,7 @@ mod tests {
             name: "g".into(),
             read_only: false,
             review: false,
+            auto_capture: false,
             folders: vec!["Projeler".into()],
         };
         let mut s = Session::new(scope, true);
@@ -1913,9 +1996,21 @@ mod tests {
             "remember",
             json!({"fact":"y","topic":"..Açık"}),
         );
-        assert!(!e && t.contains("Memory/Açık.md"), "{t}");
+        assert!(!e && t.starts_with(r#"{"id":"m"#), "{t}");
+        assert!(
+            app.vault
+                .read("Memory/Açık.md")
+                .unwrap()
+                .contains("- y — _")
+        );
         let (t, e) = call(&app, &mut s, "remember", json!({"fact":"z","topic":"   "}));
-        assert!(!e && t.contains("Memory/Inbox.md"), "{t}");
+        assert!(!e, "{t}");
+        assert!(
+            app.vault
+                .read("Memory/Inbox.md")
+                .unwrap()
+                .contains("- z — _")
+        );
     }
 
     #[test]
@@ -1990,5 +2085,727 @@ mod tests {
         assert_eq!(r["error"]["code"], -32602);
         let (_, e) = call(&app, &mut s, "daily_note", json!({"append":"x"}));
         assert!(e);
+    }
+
+    // ------------------------------------------------------------ memory records
+
+    fn rem(app: &App, s: &mut Session, args: Value) -> Value {
+        let (t, e) = call(app, s, "remember", args);
+        assert!(!e, "{t}");
+        serde_json::from_str(&t).unwrap()
+    }
+
+    fn ov(app: &App, s: &mut Session, args: Value) -> String {
+        let (t, e) = call(app, s, "memory_overview", args);
+        assert!(!e, "{t}");
+        t
+    }
+
+    fn rev_of(t: &str) -> String {
+        if let Ok(v) = serde_json::from_str::<Value>(t) {
+            return v["rev"].as_str().unwrap().to_string();
+        }
+        t.lines()
+            .next()
+            .unwrap()
+            .strip_prefix("rev ")
+            .unwrap()
+            .split(' ')
+            .next()
+            .unwrap()
+            .to_string()
+    }
+
+    #[test]
+    fn remember_returns_compact_json_and_prevents_duplicates() {
+        let (_d, app, mut s) = setup(false);
+        let r = rem(
+            &app,
+            &mut s,
+            json!({"topic":"mindcrab","fact":"Backend geliştirmeleri Rust ile yapılacak.","kind":"decision"}),
+        );
+        assert_eq!(r["ok"], true);
+        let id = r["id"].as_str().unwrap().to_string();
+        let (t, _) = call(
+            &app,
+            &mut s,
+            "remember",
+            json!({"topic":"başka","fact":"backend gelistirmeleri RUST ile yapilacak"}),
+        );
+        assert_eq!(t, format!(r#"{{"dup":true,"id":"{id}","ok":true}}"#));
+        let c = app.vault.read("Memory/mindcrab.md").unwrap();
+        assert_eq!(c.matches("Rust ile").count(), 1, "{c}");
+        assert!(c.contains("· decision_ ^m"), "{c}");
+        assert!(!app.vault.exists("Memory/başka.md"));
+    }
+
+    #[test]
+    fn superseding_keeps_history() {
+        let (_d, app, mut s) = setup(false);
+        let a = rem(
+            &app,
+            &mut s,
+            json!({"topic":"Linux","fact":"Ubuntu kullanıyor","kind":"preference","key":"operating system"}),
+        );
+        let b = rem(
+            &app,
+            &mut s,
+            json!({"topic":"Linux","fact":"Arch Linux kullanıyor","kind":"preference","key":"operating_system"}),
+        );
+        assert_eq!(b["replaced"], a["id"]);
+        let c = app.vault.read("Memory/Linux.md").unwrap();
+        let (active, hist) = c.split_once("## History").expect(&c);
+        assert!(
+            active.contains("Arch Linux") && !active.contains("Ubuntu"),
+            "{c}"
+        );
+        assert!(
+            hist.contains("Ubuntu")
+                && hist.contains(&format!("superseded by ^{}", b["id"].as_str().unwrap())),
+            "{c}"
+        );
+        let t = ov(&app, &mut s, json!({"topic":"Linux"}));
+        assert!(t.contains("Arch") && !t.contains("Ubuntu"), "{t}");
+        let t = ov(&app, &mut s, json!({"topic":"Linux","history":true}));
+        assert!(t.contains("Ubuntu") && t.contains("(superseded)"), "{t}");
+        // An explicit id replaces too; an unknown one is an error, not a silent add.
+        let c2 = rem(
+            &app,
+            &mut s,
+            json!({"topic":"Linux","fact":"CachyOS kullanıyor","kind":"preference","supersedes":b["id"]}),
+        );
+        assert_eq!(c2["replaced"], b["id"]);
+        let (t, e) = call(
+            &app,
+            &mut s,
+            "remember",
+            json!({"topic":"Linux","fact":"x y z","supersedes":"m000000"}),
+        );
+        assert!(e && t.contains("no active memory"), "{t}");
+        // Records under History are not offered for review cleanup.
+        let r = app.memory_review(None).unwrap();
+        assert_eq!(r["facts"], 1, "{r}");
+    }
+
+    #[test]
+    fn index_is_small_and_delta_reads_only_changes() {
+        let (_d, app, mut s) = setup(false);
+        let t = ov(&app, &mut s, json!({}));
+        assert!(crate::memory::est_tokens(&t) <= 100, "{t}");
+        let first = rem(
+            &app,
+            &mut s,
+            json!({"project":"mindcrab","fact":"Rust ile yazılıyor","kind":"decision"}),
+        );
+        let t = ov(&app, &mut s, json!({"project":"mindcrab"}));
+        assert!(t.contains("Rust ile"), "{t}");
+        let rev = rev_of(&t);
+        // Nothing changed.
+        assert_eq!(
+            ov(&app, &mut s, json!({"project":"mindcrab","since":rev})),
+            "{}"
+        );
+        // Something new: only that comes back.
+        let second = rem(
+            &app,
+            &mut s,
+            json!({"project":"mindcrab","fact":"SQLite indeks kullanılıyor"}),
+        );
+        let t = ov(&app, &mut s, json!({"project":"mindcrab","since":rev}));
+        assert!(t.contains("SQLite") && !t.contains("Rust ile"), "{t}");
+        assert!(
+            t.contains(&format!("+^{}", second["id"].as_str().unwrap())),
+            "{t}"
+        );
+        let rev2 = rev_of(&t);
+        assert_eq!(
+            ov(&app, &mut s, json!({"project":"mindcrab","since":rev2})),
+            "{}"
+        );
+        // A line removed by hand shows up as removed.
+        let c = app.vault.read("Memory/mindcrab.md").unwrap();
+        let kept: Vec<&str> = c.lines().filter(|l| !l.contains("Rust ile")).collect();
+        app.write_note("Memory/mindcrab.md", &kept.join("\n"), None, "web")
+            .unwrap();
+        let t = ov(&app, &mut s, json!({"project":"mindcrab","since":rev2}));
+        assert_eq!(
+            t.lines().nth(1),
+            Some(format!("-^{} removed", first["id"].as_str().unwrap()).as_str()),
+            "{t}"
+        );
+        // A cursor taken for another project, a garbled one, or one from the future: full read.
+        for bad in [rev2.clone(), "abc".into(), "999999-0000".into()] {
+            let t = ov(&app, &mut s, json!({"project":"other","since":bad}));
+            assert_ne!(t, "{}");
+        }
+        // The index answers {} when nothing visible changed since its rev.
+        let t = ov(&app, &mut s, json!({}));
+        assert_eq!(ov(&app, &mut s, json!({"since": rev_of(&t)})), "{}");
+    }
+
+    #[test]
+    fn retrieval_respects_budget_and_limit() {
+        let (_d, app, mut s) = setup(false);
+        for i in 0..40 {
+            app.remember(
+                &format!("Sunucu {i} için uzun bir açıklama satırı, Docker ve Caddy ayarlarıyla birlikte not edildi"),
+                Some("Sunucular"),
+                &[],
+                "mcp:t",
+            )
+            .unwrap();
+        }
+        let t = ov(&app, &mut s, json!({"topic":"Sunucular"}));
+        assert_eq!(t.lines().filter(|l| l.starts_with('^')).count(), 5, "{t}");
+        assert!(crate::memory::est_tokens(&t) <= 400, "{t}");
+        let t = ov(
+            &app,
+            &mut s,
+            json!({"topic":"Sunucular","budget":100,"limit":50}),
+        );
+        assert!(
+            crate::memory::est_tokens(&t) <= 110,
+            "{} {t}",
+            crate::memory::est_tokens(&t)
+        );
+        assert!(t.contains("more"), "{t}");
+        let t = ov(
+            &app,
+            &mut s,
+            json!({"topic":"Sunucular","budget":4000,"limit":50}),
+        );
+        assert_eq!(t.lines().filter(|l| l.starts_with('^')).count(), 40);
+    }
+
+    #[test]
+    fn project_isolation_and_ranking() {
+        let (_d, app, mut s) = setup(false);
+        rem(
+            &app,
+            &mut s,
+            json!({"project":"mindcrab","fact":"MCP araç sayısı artırılmayacak","kind":"rule"}),
+        );
+        rem(
+            &app,
+            &mut s,
+            json!({"project":"islandcrab","fact":"Android tarafı Kotlin değil Rust","kind":"decision"}),
+        );
+        rem(
+            &app,
+            &mut s,
+            json!({"topic":"Tercihler","fact":"Cevaplar kısa olsun","kind":"preference"}),
+        );
+        rem(
+            &app,
+            &mut s,
+            json!({"topic":"Tercihler","fact":"Kahveyi şekersiz içer","kind":"fact"}),
+        );
+        let t = ov(&app, &mut s, json!({"project":"mindcrab"}));
+        assert!(t.contains("MCP araç"), "{t}");
+        assert!(!t.contains("Kotlin"), "another project leaked: {t}");
+        // The user's standing preference comes along, an unrelated fact does not.
+        assert!(t.contains("kısa olsun") && !t.contains("Kahve"), "{t}");
+        // Project records rank above global ones.
+        let lines: Vec<&str> = t.lines().filter(|l| l.starts_with('^')).collect();
+        assert!(lines[0].contains("MCP araç"), "{t}");
+        // A query keeps only related records, across languages and suffixes.
+        let t = ov(&app, &mut s, json!({"query":"kahveyi nasıl içiyor"}));
+        assert!(t.contains("şekersiz") && !t.contains("MCP"), "{t}");
+        let t = ov(&app, &mut s, json!({"query":"rust android"}));
+        assert!(t.contains("Kotlin") && t.contains("@islandcrab"), "{t}");
+        let (t, _) = call(
+            &app,
+            &mut s,
+            "memory_overview",
+            json!({"query":"tamamen alakasız kelimeler"}),
+        );
+        assert_eq!(t, "No memory matches.");
+        // The index names the active project.
+        let t = ov(&app, &mut s, json!({}));
+        assert!(t.contains("\"topics\":[") && t.contains("mindcrab"), "{t}");
+    }
+
+    #[test]
+    fn hidden_memory_stays_hidden() {
+        let (_d, app, mut s) = setup(false);
+        rem(&app, &mut s, json!({"topic":"Açık","fact":"Görünür bilgi"}));
+        app.write_note(
+            "Memory/Sağlık.md",
+            "---\nai: false\n---\n# Sağlık\n\n- Gizli tahlil sonucu — _2026-12-01, web_ ^m111111\n",
+            None,
+            "web",
+        )
+        .unwrap();
+        app.write_note(
+            "Memory/Kasa.md",
+            "# Kasa\n\n- Kasa bilgisi ^m222222\n",
+            None,
+            "web",
+        )
+        .unwrap();
+        app.set_ai_ignore("Memory/Kasa.md\n").unwrap();
+        let t = ov(&app, &mut s, json!({}));
+        assert!(!t.contains("Sağlık") && !t.contains("Kasa"), "{t}");
+        for q in [
+            json!({"query":"gizli tahlil"}),
+            json!({"query":"kasa"}),
+            json!({"topic":"Sağlık"}),
+        ] {
+            let t = ov(&app, &mut s, q);
+            assert!(!t.contains("Gizli") && !t.contains("Kasa bilgisi"), "{t}");
+        }
+        // Writing into a hidden topic is refused like before.
+        let (t, e) = call(
+            &app,
+            &mut s,
+            "remember",
+            json!({"topic":"Kasa","fact":"yeni"}),
+        );
+        assert!(e, "{t}");
+        // A duplicate of a hidden fact is not reported as already known.
+        let r = rem(&app, &mut s, json!({"topic":"Açık","fact":"Kasa bilgisi"}));
+        assert!(r.get("dup").is_none(), "{r}");
+        // Changing what the connection may see invalidates its cursor.
+        let t = ov(&app, &mut s, json!({"topic":"Açık"}));
+        let rev = rev_of(&t);
+        assert_eq!(
+            ov(&app, &mut s, json!({"topic":"Açık","since":rev.clone()})),
+            "{}"
+        );
+        app.set_ai_ignore("Memory/Kasa.md\nMemory/Başka.md\n")
+            .unwrap();
+        assert_ne!(ov(&app, &mut s, json!({"topic":"Açık","since":rev})), "{}");
+        // A connection limited to other folders sees no memory at all.
+        let mut g = Session::new(
+            Scope {
+                folders: vec!["Projeler".into()],
+                ..Scope::full("g", false, false)
+            },
+            true,
+        );
+        let t = ov(&app, &mut g, json!({"query":"görünür bilgi"}));
+        assert_eq!(t, "No memory matches.");
+    }
+
+    #[test]
+    fn read_only_connection_cannot_remember() {
+        let (_d, app, mut s) = setup(true);
+        let t = ov(&app, &mut s, json!({}));
+        assert!(t.contains("\"read_only\":true"), "{t}");
+        let r = handle(&app, &mut s, json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"remember","arguments":{"fact":"x"}}})).unwrap();
+        assert_eq!(r["error"]["code"], -32602);
+    }
+
+    #[test]
+    fn approval_queue_inference_and_conflicts() {
+        let (_d, app, mut s) = setup(false);
+        // A guess never lands as a fact.
+        let r = rem(
+            &app,
+            &mut s,
+            json!({"topic":"Tercihler","fact":"Muhtemelen sabahçı biri","kind":"inference"}),
+        );
+        assert_eq!(r["queued"], true);
+        let p = app.pending_facts().unwrap();
+        assert_eq!(p[0].meta["reason"], "inference");
+        // Same wording twice: one pending entry.
+        rem(
+            &app,
+            &mut s,
+            json!({"topic":"Tercihler","fact":"Muhtemelen sabahçı biri","kind":"inference"}),
+        );
+        assert_eq!(app.pending_facts().unwrap().len(), 1);
+        // A preference close to an existing one, without key: the user decides.
+        let a = rem(
+            &app,
+            &mut s,
+            json!({"topic":"Tercihler","fact":"Cevaplar kısa ve Türkçe olsun","kind":"preference"}),
+        );
+        let b = rem(
+            &app,
+            &mut s,
+            json!({"topic":"Tercihler","fact":"Cevaplar kısa ve İngilizce olsun","kind":"preference"}),
+        );
+        assert_eq!(
+            (b["queued"].clone(), b["similar"].clone()),
+            (json!(true), a["id"].clone()),
+            "{b}"
+        );
+        let pid = app
+            .pending_facts()
+            .unwrap()
+            .iter()
+            .find(|f| f.fact.contains("İngilizce"))
+            .unwrap()
+            .id;
+        app.approve_fact(pid, None, None, true).unwrap();
+        let c = app.vault.read("Memory/Tercihler.md").unwrap();
+        let (active, hist) = c.split_once("## History").expect(&c);
+        assert!(
+            active.contains("İngilizce") && active.contains("· preference ·"),
+            "{c}"
+        );
+        assert!(hist.contains("Türkçe"), "{c}");
+        // A review connection: everything waits, with its metadata.
+        let mut r = Session::new(Scope::full("r", false, true), true);
+        let q = rem(
+            &app,
+            &mut r,
+            json!({"project":"mindcrab","fact":"Sürüm 1.2 çıkacak","kind":"goal"}),
+        );
+        assert_eq!(q["queued"], true);
+        let f = app
+            .pending_facts()
+            .unwrap()
+            .into_iter()
+            .find(|f| f.fact.contains("1.2"))
+            .unwrap();
+        assert_eq!(
+            (f.meta["kind"].as_str(), f.meta["project"].as_str()),
+            (Some("goal"), Some("mindcrab"))
+        );
+        app.approve_fact(f.id, None, None, false).unwrap();
+        assert!(
+            app.vault
+                .read("Memory/mindcrab.md")
+                .unwrap()
+                .contains("· goal · project=mindcrab_ ^m")
+        );
+    }
+
+    #[test]
+    fn secrets_and_bad_input_are_refused() {
+        let (_d, app, mut s) = setup(false);
+        for f in [
+            json!({"fact":"GitHub token: ghp_abcdefghijklmnopqrstuvwxyz0123456789"}),
+            json!({"fact":"parola: hunter2abc"}),
+            json!({"fact":"x","kind":"nonsense"}),
+            json!({"fact":"x","until":"yarın"}),
+            json!({"fact":"a".repeat(700)}),
+        ] {
+            let (t, e) = call(&app, &mut s, "remember", f);
+            assert!(e, "{t}");
+        }
+        assert_eq!(app.idx().memory_rows().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn expired_records_leave_retrieval() {
+        let (_d, app, mut s) = setup(false);
+        app.write_note(
+            "Memory/Plan.md",
+            "# Plan\n\n- Bu hafta izinde — _2020-01-01, web · temp · until=2020-01-07_ ^m333333\n- Kalıcı plan — _2026-12-01, web_ ^m444444\n",
+            None,
+            "web",
+        )
+        .unwrap();
+        let t = ov(&app, &mut s, json!({"topic":"Plan"}));
+        assert!(t.contains("Kalıcı") && !t.contains("izinde"), "{t}");
+        let t = ov(&app, &mut s, json!({"topic":"Plan","history":true}));
+        assert!(t.contains("(expired)"), "{t}");
+    }
+
+    #[test]
+    fn checkpoint_is_idempotent() {
+        let (_d, app, mut s) = setup(false);
+        let cp = json!({"project":"mindcrab","kind":"checkpoint","fact":"done: hafıza tasarımı; next: delta; open: şema"});
+        let a = rem(&app, &mut s, cp.clone());
+        let b = rem(&app, &mut s, cp);
+        assert_eq!(
+            (b["dup"].clone(), b["id"].clone()),
+            (json!(true), a["id"].clone())
+        );
+        assert_eq!(
+            app.vault
+                .read("Memory/mindcrab.md")
+                .unwrap()
+                .matches("hafıza tasarımı")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn concurrent_remembers_all_land() {
+        let (_d, app, _) = setup(false);
+        let app = std::sync::Arc::new(app);
+        let hs: Vec<_> = (0..8)
+            .map(|i| {
+                let app = app.clone();
+                std::thread::spawn(move || {
+                    let mut s = Session::new(Scope::full("t", false, false), false);
+                    for j in 0..10 {
+                        let (t, e) = call(
+                            &app,
+                            &mut s,
+                            "remember",
+                            json!({"topic":"Yarış","fact":format!("bilgi {i} {j} farklı")}),
+                        );
+                        assert!(!e, "{t}");
+                    }
+                })
+            })
+            .collect();
+        for h in hs {
+            h.join().unwrap();
+        }
+        let recs = crate::memory::parse(
+            "Memory/Yarış.md",
+            &app.vault.read("Memory/Yarış.md").unwrap(),
+        );
+        assert_eq!(recs.len(), 80);
+        let ids: std::collections::HashSet<_> = recs.iter().map(|r| r.id.clone()).collect();
+        assert_eq!(ids.len(), 80);
+        assert_eq!(app.idx().memory_rows().unwrap().len(), 80);
+    }
+
+    #[test]
+    fn existing_vault_migrates_and_reindex_keeps_metadata() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("Memory")).unwrap();
+        // Written by an older MindCrab, and a hand-written bullet.
+        std::fs::write(
+            d.path().join("Memory/Sunucular.md"),
+            "---\ntags: [memory]\n---\n# Sunucular\n\n- Oracle sunucusu 1 GB RAM — _2026-11-01, claude_code_\n- Fish shell kullanır\n",
+        )
+        .unwrap();
+        let app = App::open(d.path(), None, Settings::default()).unwrap();
+        app.full_sync().unwrap();
+        let rows = app.idx().memory_rows().unwrap();
+        assert_eq!(rows.len(), 2);
+        let mut s = Session::new(Scope::full("x", false, false), false);
+        let t = ov(&app, &mut s, json!({"topic":"Sunucular"}));
+        assert!(t.contains("Oracle") && t.contains("Fish"), "{t}");
+        // The old file was not rewritten just by indexing it.
+        assert!(!app.vault.read("Memory/Sunucular.md").unwrap().contains('^'));
+        // Replacing an old-style line by its id moves it under History.
+        let old = rows
+            .iter()
+            .find(|r| r.text.contains("Oracle"))
+            .unwrap()
+            .id
+            .clone();
+        rem(
+            &app,
+            &mut s,
+            json!({"topic":"Sunucular","fact":"Oracle sunucusu 24 GB RAM","supersedes":old}),
+        );
+        let before: Vec<_> = {
+            let mut v: Vec<_> = app
+                .idx()
+                .memory_rows()
+                .unwrap()
+                .into_iter()
+                .map(|r| (r.id, r.kind, r.status, r.text))
+                .collect();
+            v.sort();
+            v
+        };
+        drop(app);
+        // Throw the index away: everything is rebuilt from the Markdown.
+        std::fs::remove_dir_all(d.path().join(".mindcrab")).unwrap();
+        let app = App::open(d.path(), None, Settings::default()).unwrap();
+        app.full_sync().unwrap();
+        let mut after: Vec<_> = app
+            .idx()
+            .memory_rows()
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.id, r.kind, r.status, r.text))
+            .collect();
+        after.sort();
+        assert_eq!(before, after);
+        assert!(
+            after
+                .iter()
+                .any(|r| r.2 == "superseded" && r.3.contains("1 GB"))
+        );
+    }
+
+    #[test]
+    fn topics_are_reused_ignoring_case_and_accents() {
+        let (_d, app, mut s) = setup(false);
+        rem(&app, &mut s, json!({"topic":"MindCrab","fact":"Birinci"}));
+        rem(&app, &mut s, json!({"topic":"mindcrab","fact":"İkinci"}));
+        rem(&app, &mut s, json!({"topic":"Kisiler","fact":"Üçüncü"}));
+        app.write_note("Memory/Kişiler.md", "# Kişiler\n", None, "web")
+            .unwrap();
+        rem(&app, &mut s, json!({"topic":"kişiler","fact":"Dördüncü"}));
+        assert!(!app.vault.exists("Memory/mindcrab.md"));
+        assert!(
+            app.vault
+                .read("Memory/MindCrab.md")
+                .unwrap()
+                .contains("İkinci")
+        );
+        let t = ov(&app, &mut s, json!({"topic":"MINDCRAB"}));
+        assert!(t.contains("Birinci") && t.contains("İkinci"), "{t}");
+    }
+
+    #[test]
+    fn english_and_turkish_records() {
+        let (_d, app, mut s) = setup(false);
+        rem(
+            &app,
+            &mut s,
+            json!({"topic":"Servers","fact":"The Oracle server runs Docker and Caddy","kind":"fact"}),
+        );
+        rem(
+            &app,
+            &mut s,
+            json!({"topic":"Sunucular","fact":"Sunucuda Mihomo proxy çalışıyor","kind":"fact"}),
+        );
+        let t = ov(&app, &mut s, json!({"query":"servers docker"}));
+        assert!(t.contains("Caddy") && !t.contains("Mihomo"), "{t}");
+        let t = ov(&app, &mut s, json!({"query":"sunucudaki proxy"}));
+        assert!(t.contains("Mihomo") && !t.contains("Caddy"), "{t}");
+    }
+
+    fn perf(
+        n: usize,
+    ) -> (
+        std::time::Duration,
+        std::time::Duration,
+        std::time::Duration,
+    ) {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("Memory")).unwrap();
+        for f in 0..10 {
+            let mut c = format!("# Konu {f}\n\n");
+            for i in 0..n / 10 {
+                c.push_str(&format!(
+                    "- Kayıt {f}-{i}: sunucu {i} ayarı, proje p{} için not — _2026-0{}-1{}, web · key=k{f}_{i}_ ^m{f:02}{i:04}\n",
+                    i % 7,
+                    1 + i % 9,
+                    i % 9
+                ));
+            }
+            std::fs::write(d.path().join(format!("Memory/Konu{f}.md")), c).unwrap();
+        }
+        let app = App::open(d.path(), None, Settings::default()).unwrap();
+        app.full_sync().unwrap();
+        assert_eq!(app.idx().memory_rows().unwrap().len(), n);
+        let mut s = Session::new(Scope::full("p", false, false), false);
+        let t0 = std::time::Instant::now();
+        let t = ov(&app, &mut s, json!({"query":"sunucu 42 ayarı"}));
+        let read = t0.elapsed();
+        assert!(t.contains("42"), "{t}");
+        let t0 = std::time::Instant::now();
+        rem(
+            &app,
+            &mut s,
+            json!({"topic":"Konu3","fact":"Yeni bir kayıt","key":"k3_5"}),
+        );
+        let write = t0.elapsed();
+        let t0 = std::time::Instant::now();
+        let idx = ov(&app, &mut s, json!({}));
+        let index = t0.elapsed();
+        assert!(crate::memory::est_tokens(&idx) <= 100, "{idx}");
+        (read, write, index)
+    }
+
+    #[test]
+    fn performance_1000_records() {
+        let (r, w, i) = perf(1000);
+        eprintln!("1k records: read {r:?}, remember {w:?}, index {i:?}");
+        assert!(r.as_secs_f32() < 2.0 && w.as_secs_f32() < 2.0 && i.as_secs_f32() < 2.0);
+    }
+
+    #[test]
+    #[ignore = "slow: run with --ignored"]
+    fn performance_10000_records() {
+        let (r, w, i) = perf(10_000);
+        eprintln!("10k records: read {r:?}, remember {w:?}, index {i:?}");
+        assert!(r.as_secs_f32() < 5.0 && w.as_secs_f32() < 5.0 && i.as_secs_f32() < 5.0);
+    }
+
+    #[test]
+    #[ignore = "measurement: MEASURE_OUT=sizes.json cargo test measure_sizes -- --ignored"]
+    fn measure_sizes() {
+        let (_d, app, mut s) = setup(false);
+        s.client = "claude-code".into();
+        let topics = ["Sunucular", "Tercihler", "MindCrab", "Linux"];
+        for i in 0..32 {
+            let t = topics[i % 4];
+            let f = format!(
+                "{t} hakkında kayıt {i}: Rust, Docker ve Caddy ile ilgili kalıcı bir bilgi satırı"
+            );
+            let (_t, e) = call(&app, &mut s, "remember", json!({"fact": f, "topic": t}));
+            assert!(!e);
+        }
+        for i in 0..10 {
+            app.write_note(&format!("Notlar/Not {i}.md"), &format!("# Not {i}\n\nRust ve Docker üzerine uzun bir not. #rust\n\n- [ ] görev {i} 📅 2026-12-18\n"), None, "web").unwrap();
+        }
+        let mut out = Vec::new();
+        let mut m = |name: &str, args: Value, app: &App, s: &mut Session| {
+            let (t, e) = call(app, s, name, args.clone());
+            out.push(json!({"tool": name, "args": args, "chars": t.chars().count(), "bytes": t.len(), "error": e, "text": t}));
+        };
+        m("memory_overview", json!({}), &app, &mut s);
+        m("memory_overview", json!({"compact": false}), &app, &mut s);
+        m(
+            "memory_overview",
+            json!({"topic": "MindCrab"}),
+            &app,
+            &mut s,
+        );
+        m(
+            "memory_overview",
+            json!({"query": "docker caddy"}),
+            &app,
+            &mut s,
+        );
+        m("search_notes", json!({"query": "rust"}), &app, &mut s);
+        m(
+            "remember",
+            json!({"fact": "Ölçüm için yeni bir kalıcı bilgi", "topic": "Tercihler"}),
+            &app,
+            &mut s,
+        );
+        m(
+            "remember",
+            json!({"fact": "Backend geliştirmeleri Rust ile yapılacak.", "topic": "mindcrab", "kind": "decision"}),
+            &app,
+            &mut s,
+        );
+        let init = handle(
+            &app,
+            &mut s,
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+        )
+        .unwrap();
+        let instr = init["result"]["instructions"].as_str().unwrap().to_string();
+        let tools = handle(
+            &app,
+            &mut s,
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+        )
+        .unwrap();
+        let tl = tools["result"]["tools"].to_string();
+        let ov = tools["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "memory_overview")
+            .unwrap()
+            .to_string();
+        let re = tools["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "remember")
+            .unwrap()
+            .to_string();
+        out.push(json!({"tool": "initialize.instructions", "chars": instr.chars().count(), "bytes": instr.len(), "text": instr}));
+        out.push(
+            json!({"tool": "tools/list (all)", "chars": tl.chars().count(), "bytes": tl.len()}),
+        );
+        out.push(json!({"tool": "tools/list memory_overview def", "chars": ov.chars().count(), "bytes": ov.len()}));
+        out.push(json!({"tool": "tools/list remember def", "chars": re.chars().count(), "bytes": re.len()}));
+        let report = serde_json::to_string_pretty(&out).unwrap();
+        match std::env::var("MEASURE_OUT") {
+            Ok(path) => std::fs::write(path, report).unwrap(),
+            Err(_) => println!("{report}"),
+        }
     }
 }
