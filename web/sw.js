@@ -7,7 +7,7 @@ const DATA = "mc-data";
 const DATA_MAX = 4000;
 const FILE_MAX = 200;
 const ASSETS = [
-  "/", "/app.js", "/app.css", "/icons.js", "/graph.js", "/i18n.js", "/views.js", "/canvas.js", "/icon.svg", "/manifest.webmanifest",
+  "/", "/app.js", "/app.css", "/icons.js", "/graph.js", "/i18n.js", "/views.js", "/reading.js", "/canvas.js", "/icon.svg", "/manifest.webmanifest",
   "/editor.js", "/blocks.js", "/docs.js", "/calendar.js", "/vendor/cm.js",
   "/fonts/roboto-flex-latin.woff2", "/fonts/roboto-flex-latin-ext.woff2",
 ];

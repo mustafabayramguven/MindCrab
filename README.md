@@ -272,6 +272,25 @@ Each fact is one Markdown bullet — readable and editable in Obsidian, nothing 
 - **`since`:** every read in a topic/project returns `rev`; passing it back returns only added, replaced or removed facts. A cursor is tied to the connection's permissions and to that topic/project, so a permission change or a different scope falls back to a full read.
 - The `Memory/` notes stay the source of truth: the index (`memory` table) is rebuilt from them on reindex, and an existing vault is picked up on the first start after an upgrade — old lines are not rewritten.
 
+## ReadCrab reading panel
+
+This optional integration requires a ReadCrab build with the reading endpoint.
+It shares one reader's aggregate statistics with everyone who has web access
+to this MindCrab instance. Leave it disabled on a shared vault unless that is intended.
+
+1. Generate a dedicated key with `openssl rand -hex 32`. Set it as
+   `READCRAB_STATS_TOKEN` on both servers. Keep it out of source control.
+2. On ReadCrab, set `READCRAB_STATS_USER` to the reader's username.
+3. On MindCrab, set `READCRAB_URL` to the server's base URL, such as
+   `https://books.example.org`. Use HTTP only on a trusted private network.
+   For separate Compose projects, use an address reachable from the MindCrab container.
+4. Restart both services and reload MindCrab. Open **Reading** in the sidebar.
+
+Opening or reloading the panel requests the last 30 days using the browser's
+local date. Switch between 7 and 30 days or select a date to open its daily note.
+The annual goal stays editable in ReadCrab. The panel does not import reading
+history into notes or expose the key to the browser.
+
 ## Smart tables and charts
 
 A smart table is a pipe table with a schema comment right above it:

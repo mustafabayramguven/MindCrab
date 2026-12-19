@@ -1251,3 +1251,22 @@ a.btn { text-decoration: none; }
   .fmt-bubble { max-width: calc(100vw - 16px); overflow-x: auto; }
   .smart-filter { width: 110px; }
 }
+
+/* ReadCrab */
+.app[data-view="page"]:has(.reading) .fab { display: none; }
+.reading { container-type: inline-size; }
+.reading-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(140px, 45%), 1fr)); gap: 10px; margin-top: 18px; }
+.reading-summary > div { background: var(--surface-container); border-radius: 16px; padding: 14px; }
+.reading-summary strong { display: block; margin-top: 6px; font-size: 20px; color: var(--primary); }
+.reading p, .reading-day small { font-size: 13px; color: var(--on-surface-variant); }
+.reading progress { width: 100%; accent-color: var(--primary); }
+.reading-day { display: grid; grid-template-columns: 8em 1fr 9em 6em; align-items: center; gap: 10px; padding: 10px 4px; font-size: 14px; font-variant-numeric: tabular-nums; }
+.reading-day a { color: var(--primary); }
+.reading-day span, .reading-day i { display: block; height: 10px; border-radius: 6px; background: var(--surface-container-highest); }
+.reading-day i { background: var(--primary); }
+.reading-day b, .reading-day small { text-align: right; }
+@container (max-width: 510px) {
+  .reading-summary strong { font-size: 17px; }
+  .reading-day { grid-template-columns: 1fr auto auto; font-size: 13px; }
+  .reading-day span { grid-area: 2 / 1 / 3 / -1; }
+}

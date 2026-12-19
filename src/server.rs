@@ -23,6 +23,8 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 #[path = "docs_api.rs"]
 mod docs_api;
+#[path = "reading.rs"]
+mod reading;
 
 const COOKIE: &str = "mindcrab_session";
 
@@ -143,6 +145,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
             "/connections/{id}",
             axum::routing::put(update_connection).delete(delete_connection),
         )
+        .route("/reading", get(reading::reading))
         .route("/activity", get(activity))
         .route("/activity/{id}", get(activity_diff))
         .route("/activity/{id}/undo", post(activity_undo))
@@ -1680,6 +1683,7 @@ async fn session_info(State(st): St) -> Json<Value> {
         "version": env!("CARGO_PKG_VERSION"),
         "settings": {
             "daily_dir": s.daily_dir,
+            "reading": reading::enabled(),
             "memory_dir": s.memory_dir,
             "templates_dir": s.templates_dir,
             "attachments_dir": s.attachments_dir,

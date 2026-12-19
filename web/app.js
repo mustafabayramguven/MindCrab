@@ -1535,6 +1535,7 @@ async function route() {
     if (h === "/graph") return await showGraph();
     if (h === "/tasks") return await views.showTasks();
     if (h === "/calendar") return await views.showCalendar();
+    if (h === "/reading" && S.settings?.reading) return await views.showReading();
     if (h === "/activity") return await views.showActivity();
     if (h === "/review") return await views.showReview();
     if (h === "/daily") { history.replaceState(null, "", location.pathname); return openDaily(); }
@@ -1995,6 +1996,7 @@ async function boot() {
   }
   if (session) store.set("settings", session.settings);
   S.settings = session ? session.settings : store.get("settings", undefined);
+  $('[data-nav="reading"]').hidden = !S.settings?.reading;
   const [tree] = await Promise.allSettled([loadTree(), loadTags(), api("GET", "/api/embed-status").then((st) => (S.semantic = st.enabled))]);
   // Neither the server nor kept copies (none yet, or cleared at sign-out): nothing to show but the login.
   if (tree.status === "rejected" && !session) return showLogin();

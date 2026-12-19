@@ -1,6 +1,7 @@
 // Full-page views: tasks, calendar, AI activity, review & cleanup — plus the
 // privacy/connection settings and the share-target dialog.
 
+import { renderReading } from "/reading.js";
 import { createCalendar } from "/calendar.js";
 
 export function createViews(h) {
@@ -101,6 +102,26 @@ export function createViews(h) {
     try { const r = await api("POST", "/api/daily", { date, period }); await h.loadTree(); go(r.path); } catch (e) { fail(e); }
   }
   const { showCalendar } = createCalendar({ ...h, beginPage, onPage, page, openPeriod, refreshTaskBadge, linkText, dailyDir });
+
+  async function showReading() {
+    const live = beginPage("reading", t("nav.reading"));
+    const root = page();
+    const count = Number(root.querySelector(".reading [aria-pressed=true]")?.dataset.count) || 7;
+    root.innerHTML = `<h2 class="headline-small">ReadCrab<span class="spacer"></span>
+      <button class="btn tonal" disabled>${esc(t("action.reload"))}</button></h2>
+      <section class="reading" aria-live="polite">…</section>`;
+    const reload = root.querySelector("button");
+    reload.onclick = showReading;
+    const panel = root.querySelector(".reading");
+    try {
+      const data = await api("GET", "/api/reading?today=" + todayIso());
+      if (live()) renderReading(panel, data, t, LANG, count);
+    } catch {
+      if (live()) panel.textContent = t("reading.error");
+    } finally {
+      reload.disabled = false;
+    }
+  }
 
   // ---------------------------------------------------------------- AI activity
   async function showActivity(append = false) {
@@ -376,5 +397,5 @@ export function createViews(h) {
     d.showModal();
   }
 
-  return { showTasks, showCalendar, showActivity, showReview, renderPrivacy, renderConnections, handleShare, refreshTaskBadge, openPeriod };
+  return { showTasks, showCalendar, showReading, showActivity, showReview, renderPrivacy, renderConnections, handleShare, refreshTaskBadge, openPeriod };
 }
