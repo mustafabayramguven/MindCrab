@@ -48,6 +48,9 @@ jobs:
           cargo install cargo-ndk --locked
           export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
           cargo ndk -t arm64-v8a -t x86_64 -o ../app/src/main/jniLibs build --release
+          # DayCrab is its own app on the same core.
+          mkdir -p ../daycrab/src/main/jniLibs
+          cp -r ../app/src/main/jniLibs/. ../daycrab/src/main/jniLibs/
 
       - name: Generate Kotlin bindings
         working-directory: android/core
@@ -56,6 +59,8 @@ jobs:
           cargo run --features bindgen --bin uniffi-bindgen -- generate \
             --library target/debug/libmindcrab_core.so --language kotlin \
             --out-dir ../app/src/main/java --no-format
+          mkdir -p ../daycrab/src/main/java/app/mindcrab
+          cp -r ../app/src/main/java/app/mindcrab/core ../daycrab/src/main/java/app/mindcrab/
 
       - name: Signing key
         env:
@@ -91,15 +96,31 @@ jobs:
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             export MINDCRAB_VERSION="$GITHUB_REF_NAME"
           fi
-          gradle -p android assembleRelease --continue
-          mkdir -p dist
+          gradle -p android assembleRelease :daycrab:assembleDebug --continue
+          mkdir -p dist daycrab-dist e2e-apk
           cp android/app/build/outputs/apk/release/app-release.apk "dist/mindcrab-android-${MINDCRAB_VERSION:-dev}.apk"
-          ls -la dist
+          cp android/daycrab/build/outputs/apk/release/daycrab-release.apk "daycrab-dist/daycrab-android-${MINDCRAB_VERSION:-dev}.apk"
+          cp android/daycrab/build/outputs/apk/debug/daycrab-debug.apk e2e-apk/daycrab-debug.apk
+          ls -la dist daycrab-dist e2e-apk
 
       - uses: actions/upload-artifact@v4
         with:
           name: mindcrab-android
           path: dist/*.apk
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: daycrab-android
+          path: daycrab-dist/*.apk
+          if-no-files-found: error
+
+      # Debug build with a test-only screen, for the emulator check below. Never published.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: daycrab-e2e-apk
+          path: e2e-apk/*.apk
+          retention-days: 3
           if-no-files-found: error
 
   # Every green build pushed to main or the Android branch replaces the APK in the
@@ -120,15 +141,20 @@ jobs:
         with:
           name: mindcrab-android
           path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: daycrab-android
+          path: daycrab-dist
       - name: Publish android-latest pre-release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
           mv dist/*.apk dist/mindcrab-android.apk
-          (cd dist && sha256sum mindcrab-android.apk > SHA256SUMS)
+          mv daycrab-dist/*.apk dist/daycrab-android.apk
+          (cd dist && sha256sum mindcrab-android.apk daycrab-android.apk > SHA256SUMS)
           gh release delete android-latest --yes --cleanup-tag || true
-          gh release create android-latest dist/mindcrab-android.apk dist/SHA256SUMS \
+          gh release create android-latest dist/mindcrab-android.apk dist/daycrab-android.apk dist/SHA256SUMS \
             --prerelease --latest=false --target "$GITHUB_SHA" \
-            --title "MindCrab Android (test)" \
-            --notes "Test build from ${GITHUB_REF_NAME} at ${GITHUB_SHA::7}, replaced on every green build. Full releases come from v* tags."
+            --title "MindCrab + DayCrab Android (test)" \
+            --notes "Test build from ${GITHUB_REF_NAME} at ${GITHUB_SHA::7}, replaced on every green build. mindcrab-android.apk is the notebook app, daycrab-android.apk the separate day, habit and widget app. Full releases come from v* tags."

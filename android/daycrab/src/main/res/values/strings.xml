@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DayCrab</string>
+    <string name="widget_today_label">DayCrab: Bugün</string>
+    <string name="widget_today_desc">Bugünün görevleri, alt görevler ve zincir. Satıra dokun, işaretlensin.</string>
+    <string name="widget_bigtask_label">DayCrab: Büyük görev</string>
+    <string name="widget_bigtask_desc">Bir büyük görev ve tüm alt görevleri, her biri tek dokunuşla.</string>
+    <string name="widget_chain_label">DayCrab: Zincir</string>
+    <string name="widget_chain_desc">Kaç gündür zinciri kırmadın, son 7 gün ve dondurma hakları.</string>
+    <string name="widget_habits_label">DayCrab: Alışkanlıklar</string>
+    <string name="widget_habits_desc">Alışkanlıklar, +1 ve ısı haritası.</string>
+    <string name="widget_quickadd_label">DayCrab: Hızlı ekle</string>
+    <string name="widget_quickadd_desc">Tek dokunuşla yeni görev.</string>
+    <string name="notify_channel">Hatırlatmalar</string>
+</resources>

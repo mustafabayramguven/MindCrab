@@ -6,7 +6,9 @@ import app.mindcrab.core.MindCrab
 import app.mindcrab.core.TaskItem
 import app.mindcrab.core.TaskRef
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
@@ -31,6 +33,10 @@ object Core {
 
     /** Local date as `YYYY-MM-DD`, the format every core date uses. */
     fun today(): String = LocalDate.now().toString()
+
+    /** Lives as long as the process, so a save started on a screen that closes (the quick
+     *  add window over the home screen) still finishes and refreshes the widgets. */
+    val work = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val _version = MutableStateFlow(0L)
 
