@@ -23,6 +23,17 @@ services:
       # MINDCRAB_EMBED_KEY: ${GEMINI_API_KEY:-}
       # Set to "true" when served over HTTPS (reverse proxy).
       MINDCRAB_COOKIE_SECURE: ${MINDCRAB_COOKIE_SECURE:-false}
+      # YouTube / Instagram / TikTok stats into smart tables (docs/sosyal.md).
+      # Keys go in .env next to this file, never into the repo. Empty = off.
+      MINDCRAB_PUBLIC_URL: ${MINDCRAB_PUBLIC_URL:-}
+      MINDCRAB_YT_CLIENT_ID: ${MINDCRAB_YT_CLIENT_ID:-}
+      MINDCRAB_YT_CLIENT_SECRET: ${MINDCRAB_YT_CLIENT_SECRET:-}
+      MINDCRAB_IG_APP_ID: ${MINDCRAB_IG_APP_ID:-}
+      MINDCRAB_IG_APP_SECRET: ${MINDCRAB_IG_APP_SECRET:-}
+      MINDCRAB_IG_TOKEN: ${MINDCRAB_IG_TOKEN:-}
+      MINDCRAB_TIKTOK_CLIENT_KEY: ${MINDCRAB_TIKTOK_CLIENT_KEY:-}
+      MINDCRAB_TIKTOK_CLIENT_SECRET: ${MINDCRAB_TIKTOK_CLIENT_SECRET:-}
+      # MINDCRAB_SOCIAL_INTERVAL: "360"   # minutes between fetches (15 or more)
     # Match the owner of ./vault on the host (id -u / id -g).
     user: "1000:1000"
 
@@ -69,4 +80,22 @@ services:
     environment:
       <<: *feature-env
       MINDCRAB_MCP_TOKEN: ${MINDCRAB_MCP_TOKEN:-}
+    user: "1000:1000"
+
+  socialcrab:
+    image: ghcr.io/mustafabayramguven/socialcrab:latest
+    profiles: [features]
+    restart: unless-stopped
+    ports: ["3441:3441"]
+    volumes: [./vault:/data/vault]
+    environment:
+      <<: *feature-env
+      MINDCRAB_PUBLIC_URL: ${SOCIALCRAB_PUBLIC_URL:-}
+      MINDCRAB_YT_CLIENT_ID: ${MINDCRAB_YT_CLIENT_ID:-}
+      MINDCRAB_YT_CLIENT_SECRET: ${MINDCRAB_YT_CLIENT_SECRET:-}
+      MINDCRAB_IG_APP_ID: ${MINDCRAB_IG_APP_ID:-}
+      MINDCRAB_IG_APP_SECRET: ${MINDCRAB_IG_APP_SECRET:-}
+      MINDCRAB_IG_TOKEN: ${MINDCRAB_IG_TOKEN:-}
+      MINDCRAB_TIKTOK_CLIENT_KEY: ${MINDCRAB_TIKTOK_CLIENT_KEY:-}
+      MINDCRAB_TIKTOK_CLIENT_SECRET: ${MINDCRAB_TIKTOK_CLIENT_SECRET:-}
     user: "1000:1000"

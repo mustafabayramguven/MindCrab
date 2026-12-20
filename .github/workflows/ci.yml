@@ -37,7 +37,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        package: [crates, mindcrab, intcrab, daycrab, canvascrab, docscrab]
+        package: [crates, mindcrab, intcrab, daycrab, canvascrab, docscrab, socialcrab]
     name: test (${{ matrix.package }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -69,6 +69,7 @@ jobs:
           - { app: daycrab, port: 3438 }
           - { app: canvascrab, port: 3439 }
           - { app: docscrab, port: 3440 }
+          - { app: socialcrab, port: 3441 }
     name: docker (${{ matrix.app }})
     permissions:
       contents: read
@@ -126,7 +127,7 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y musl-tools
           mkdir dist
-          for app in mindcrab intcrab daycrab canvascrab docscrab; do
+          for app in mindcrab intcrab daycrab canvascrab docscrab socialcrab; do
             cargo build --release --locked --target x86_64-unknown-linux-musl -p "$app"
             cp "target/x86_64-unknown-linux-musl/release/$app" "dist/$app-x86_64-linux"
             strip "dist/$app-x86_64-linux"

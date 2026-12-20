@@ -1,0 +1,128 @@
+//! OAuth tokens per platform, kept in one JSON file in the data dir (mode 0600).
+
+use super::Platform;
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Token {
+    pub access: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh: Option<String>,
+    /// Unix seconds when `access` stops working.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+    /// Unix seconds when the token was issued or last refreshed.
+    pub obtained_at: i64,
+    /// Display name of the connected account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+}
+
+impl Token {
+    pub fn new(access: String, refresh: Option<String>, expires_in: Option<i64>) -> Token {
+        let now = chrono::Utc::now().timestamp();
+        Token {
+            access,
+            refresh,
+            expires_at: expires_in.map(|s| now + s),
+            obtained_at: now,
+            account: None,
+        }
+    }
+
+    pub fn long_lived(access: String, expires_in: Option<i64>) -> Token {
+        Token::new(access, None, expires_in)
+    }
+}
+
+pub struct Store {
+    path: PathBuf,
+    map: Mutex<HashMap<String, Token>>,
+}
+
+impl Store {
+    pub fn open(path: PathBuf) -> Result<Store> {
+        let map = match std::fs::read_to_string(&path) {
+            Ok(s) => {
+                serde_json::from_str(&s).with_context(|| format!("reading {}", path.display()))?
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+        };
+        Ok(Store {
+            path,
+            map: Mutex::new(map),
+        })
+    }
+
+    pub fn get(&self, p: Platform) -> Option<Token> {
+        self.map.lock().unwrap().get(p.key()).cloned()
+    }
+
+    pub fn put(&self, p: Platform, t: Token) -> Result<()> {
+        let mut m = self.map.lock().unwrap();
+        m.insert(p.key().into(), t);
+        self.save(&m)
+    }
+
+    pub fn remove(&self, p: Platform) -> Result<()> {
+        let mut m = self.map.lock().unwrap();
+        m.remove(p.key());
+        self.save(&m)
+    }
+
+    fn save(&self, m: &HashMap<String, Token>) -> Result<()> {
+        let tmp = self.path.with_extension("json.tmp");
+        let body = serde_json::to_vec_pretty(m)?;
+        {
+            use std::io::Write;
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let mut f = opts
+                .open(&tmp)
+                .with_context(|| format!("writing {}", tmp.display()))?;
+            f.write_all(&body)?;
+            f.sync_all()?;
+        }
+        std::fs::rename(&tmp, &self.path)
+            .with_context(|| format!("writing {}", self.path.display()))?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trips_and_is_private() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("social_tokens.json");
+        let s = Store::open(path.clone()).unwrap();
+        assert!(s.get(Platform::TikTok).is_none());
+        let mut t = Token::new("a".into(), Some("r".into()), Some(3600));
+        t.account = Some("@me".into());
+        s.put(Platform::TikTok, t).unwrap();
+        let s2 = Store::open(path.clone()).unwrap();
+        let got = s2.get(Platform::TikTok).unwrap();
+        assert_eq!(got.refresh.as_deref(), Some("r"));
+        assert_eq!(got.account.as_deref(), Some("@me"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        s2.remove(Platform::TikTok).unwrap();
+        assert!(Store::open(path).unwrap().get(Platform::TikTok).is_none());
+    }
+}

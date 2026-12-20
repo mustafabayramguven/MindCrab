@@ -18,6 +18,7 @@ feature together into the full MindCrab, which is what the Docker image
 | `apps/daycrab` | Calendar UI (`web/calendar.js`) and the standalone calendar app |
 | `apps/canvascrab` | JSON Canvas board (`web/canvas.js`, `canvas_path`/`read_canvas`/`write_canvas`) |
 | `apps/docscrab` | Docs features: `api` (comments, suggestions, tables, artifacts, shares, export), `export`, `web/docs.js` |
+| `apps/socialcrab` | YouTube, Instagram and TikTok stats into smart tables (`api` routes, one background thread; guide: `docs/sosyal.md`) |
 | `apps/mindcrab` | The full app: notes UI and REST API, and it mounts the feature code above |
 | `web-shared/` | CSS, fonts, icons and i18n used by every app |
 
@@ -33,6 +34,7 @@ feature's own binary:
 - docs: `docscrab::api::{routes, event_routes, public_routes}`
 - MCP over HTTP: `intcrab::server::mcp_routes`
 - vault files with streaming, `Range` and sandboxed SVG/HTML: `crab_http::files::file`
+- social stats: `socialcrab::api::{routes, public_routes}` (state implements `SocialHost`)
 
 The full app's web UI is served from the feature folders too (`apps/mindcrab/src/web.rs`),
 so `calendar.js`, `canvas.js` and `docs.js` exist once.
@@ -49,6 +51,7 @@ the canvas handlers (full app and CanvasCrab).
 | `daycrab` | 3438 | `daycrab.db` | `CRAB_*` |
 | `canvascrab` | 3439 | `canvascrab.db` | `CRAB_*` |
 | `docscrab` | 3440 | `docscrab.db` | `CRAB_*` |
+| `socialcrab` | 3441 | `socialcrab.db` | `CRAB_*`, plus the `MINDCRAB_SOCIAL_*`, `MINDCRAB_YT_*`, `MINDCRAB_IG_*`, `MINDCRAB_TIKTOK_*` options |
 
 All apps work on the same Markdown files. What lives only in a database (comments,
 suggestions, share links, activity) belongs to the app that wrote it: comments made in

@@ -5,6 +5,10 @@ edition = "2024"
 license = "MIT"
 description = "Self-hosted Markdown notebook and AI memory with an MCP server: every Crab feature in one app"
 
+[features]
+# Lets MINDCRAB_SOCIAL_MOCK point the social fetcher at a local test server.
+social-mock = ["socialcrab/social-mock"]
+
 [dependencies]
 anyhow = { workspace = true }
 axum = { workspace = true }
@@ -27,6 +31,7 @@ rust-embed = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
+socialcrab = { path = "../socialcrab" }
 subtle = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
