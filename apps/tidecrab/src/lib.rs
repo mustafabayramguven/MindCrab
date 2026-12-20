@@ -1,4 +1,4 @@
-//! StatCrab: pulls channel and video numbers from the official YouTube, Instagram
+//! TideCrab: pulls channel and video numbers from the official YouTube, Instagram
 //! and TikTok APIs on a schedule and writes them into MindCrab smart tables
 //! (`Sosyal/Videolar.md`, `Sosyal/Hesaplar.md`, `Sosyal/Geçmiş.md` by default).
 //!
@@ -104,28 +104,28 @@ fn creds(id: &str, secret: &str) -> Option<Creds> {
 
 impl Config {
     pub fn from_env() -> Config {
-        let minutes = env("STATCRAB_INTERVAL")
+        let minutes = env("TIDECRAB_INTERVAL")
             .and_then(|v| v.parse::<u64>().ok())
             .unwrap_or(360)
             .clamp(15, 7 * 24 * 60);
         Config {
-            dir: env("STATCRAB_DIR")
+            dir: env("TIDECRAB_DIR")
                 .unwrap_or_else(|| "Sosyal".into())
                 .trim_matches('/')
                 .to_string(),
             interval: Duration::from_secs(minutes * 60),
-            max_items: env("STATCRAB_MAX_ITEMS")
+            max_items: env("TIDECRAB_MAX_ITEMS")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(200usize)
                 .clamp(1, 1000),
-            public_url: env("STATCRAB_PUBLIC_URL").map(|u| u.trim_end_matches('/').to_string()),
-            youtube: creds("STATCRAB_YT_CLIENT_ID", "STATCRAB_YT_CLIENT_SECRET"),
-            instagram: creds("STATCRAB_IG_APP_ID", "STATCRAB_IG_APP_SECRET"),
+            public_url: env("TIDECRAB_PUBLIC_URL").map(|u| u.trim_end_matches('/').to_string()),
+            youtube: creds("TIDECRAB_YT_CLIENT_ID", "TIDECRAB_YT_CLIENT_SECRET"),
+            instagram: creds("TIDECRAB_IG_APP_ID", "TIDECRAB_IG_APP_SECRET"),
             tiktok: creds(
-                "STATCRAB_TIKTOK_CLIENT_KEY",
-                "STATCRAB_TIKTOK_CLIENT_SECRET",
+                "TIDECRAB_TIKTOK_CLIENT_KEY",
+                "TIDECRAB_TIKTOK_CLIENT_SECRET",
             ),
-            instagram_token: env("STATCRAB_IG_TOKEN"),
+            instagram_token: env("TIDECRAB_IG_TOKEN"),
         }
     }
 
@@ -253,7 +253,7 @@ impl Social {
     pub fn spawn(self: &Arc<Self>) {
         let me = self.clone();
         std::thread::Builder::new()
-            .name("statcrab".into())
+            .name("tidecrab".into())
             .stack_size(512 * 1024)
             .spawn(move || {
                 me.sleep(Duration::from_secs(20));
@@ -264,7 +264,7 @@ impl Social {
             })
             .expect("spawn social thread");
         tracing::info!(
-            "statcrab: every {} min into {}/ on {}",
+            "tidecrab: every {} min into {}/ on {}",
             self.cfg.interval.as_secs() / 60,
             self.cfg.dir,
             self.sink.describe()
@@ -425,7 +425,7 @@ impl Social {
     pub fn authorize_url(&self, p: Platform, base: &str) -> Result<String> {
         let creds = self.cfg.creds(p).ok_or_else(|| {
             anyhow!(
-                "{} app credentials are not set (see docs/statcrab.md)",
+                "{} app credentials are not set (see docs/tidecrab.md)",
                 p.label()
             )
         })?;
@@ -467,7 +467,7 @@ impl Social {
                             state.as_bytes(),
                         ))
                 })
-                .ok_or_else(|| anyhow!("unknown or expired login; start again from StatCrab"))?;
+                .ok_or_else(|| anyhow!("unknown or expired login; start again from TideCrab"))?;
             pend.remove(i)
         };
         let creds = self

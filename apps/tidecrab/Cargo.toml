@@ -1,12 +1,12 @@
 [package]
-name = "statcrab"
+name = "tidecrab"
 version = "1.4.0"
 edition = "2024"
 license = "MIT"
 description = "YouTube, Instagram and TikTok stats into MindCrab smart tables"
 
 [features]
-# Lets STATCRAB_MOCK point the fetcher at a local test server.
+# Lets TIDECRAB_MOCK point the fetcher at a local test server.
 mock = []
 
 [dependencies]

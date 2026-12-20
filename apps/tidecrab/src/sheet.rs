@@ -1,5 +1,5 @@
 //! Writes snapshots into smart tables. Rows are matched by a key column and only
-//! the columns StatCrab owns are touched, so columns and notes you add stay put.
+//! the columns TideCrab owns are touched, so columns and notes you add stay put.
 
 use super::{Platform, Snapshot};
 use crate::sink::{Sink, Written};
@@ -37,7 +37,7 @@ fn videos_spec() -> Spec {
         file: "Videolar",
         title: "Videolar",
         id: "videolar",
-        intro: "YouTube, Instagram ve TikTok içeriklerin. StatCrab sayıları düzenli olarak resmi API'lerden günceller; eklediğin yeni sütunlara dokunmaz.",
+        intro: "YouTube, Instagram ve TikTok içeriklerin. TideCrab sayıları düzenli olarak resmi API'lerden günceller; eklediğin yeni sütunlara dokunmaz.",
         columns: vec![
             platform_col(),
             json!({"name": "Başlık", "type": "text"}),
@@ -314,7 +314,7 @@ mod tests {
     use super::*;
 
     fn local(p: &std::path::Path) -> crate::sink::Local {
-        crate::sink::Local::open(p, p.join(".statcrab")).unwrap()
+        crate::sink::Local::open(p, p.join(".tidecrab")).unwrap()
     }
 
     fn snap(views: u64) -> Snapshot {

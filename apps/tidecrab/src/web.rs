@@ -1,4 +1,4 @@
-//! StatCrab's own small web side: login, a status page, OAuth connect/callback.
+//! TideCrab's own small web side: login, a status page, OAuth connect/callback.
 
 use crate::{Platform, Social};
 use axum::extract::{Form, Path, Query, Request, State as AxState};
@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-const COOKIE: &str = "statcrab_session";
+const COOKIE: &str = "tidecrab_session";
 
 pub struct State {
     /// Login token for this page and its API.
@@ -94,8 +94,8 @@ fn denied(html: bool) -> Response {
 
 async fn login_page() -> Response {
     Html(shell(
-        "<h1>StatCrab</h1><form class=\"card\" method=\"post\" action=\"/login\">\
-<p>Giriş anahtarı (<code>STATCRAB_TOKEN</code>)</p>\
+        "<h1>TideCrab</h1><form class=\"card\" method=\"post\" action=\"/login\">\
+<p>Giriş anahtarı (<code>TIDECRAB_TOKEN</code>)</p>\
 <p><input type=\"password\" name=\"token\" autocomplete=\"current-password\" required style=\"width:100%;font:inherit;padding:.4rem\"></p>\
 <button class=\"primary\">Giriş</button></form>",
     ))
@@ -138,7 +138,7 @@ async fn logout() -> Response {
     let mut r = Redirect::to("/login").into_response();
     r.headers_mut().insert(
         header::SET_COOKIE,
-        HeaderValue::from_static("statcrab_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"),
+        HeaderValue::from_static("tidecrab_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"),
     );
     r
 }
@@ -155,7 +155,7 @@ fn social(st: &State) -> Result<Arc<Social>, Box<Response>> {
     st.social.clone().ok_or_else(|| {
         Box::new(page_msg(
             StatusCode::NOT_FOUND,
-            "Hiçbir platformun anahtarı girilmemiş (docs/statcrab.md).",
+            "Hiçbir platformun anahtarı girilmemiş (docs/tidecrab.md).",
         ))
     })
 }
@@ -293,14 +293,14 @@ a.btn.primary,button.primary{background:#222;color:#fff;border-color:#222}\
 fn shell(body: &str) -> String {
     format!(
         "<!doctype html><html lang=\"tr\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-<title>StatCrab</title><style>{STYLE}</style><body>{body}</body></html>"
+<title>TideCrab</title><style>{STYLE}</style><body>{body}</body></html>"
     )
 }
 
 fn page_msg(code: StatusCode, msg: &str) -> Response {
     let cls = if code.is_success() { "ok" } else { "err" };
     let body = format!(
-        "<h1>StatCrab</h1><div class=\"card {cls}\">{}</div><p><a class=\"btn\" href=\"/\">Bağlantılar</a></p>",
+        "<h1>TideCrab</h1><div class=\"card {cls}\">{}</div><p><a class=\"btn\" href=\"/\">Bağlantılar</a></p>",
         esc(msg)
     );
     (code, Html(shell(&body))).into_response()
@@ -310,12 +310,12 @@ async fn page(AxState(st): St) -> Response {
     let Some(s) = st.social.clone() else {
         return page_msg(
             StatusCode::OK,
-            "Kapalı: en az bir platformun anahtarlarını ortam değişkenlerine ekleyip StatCrab'i yeniden başlat (docs/statcrab.md).",
+            "Kapalı: en az bir platformun anahtarlarını ortam değişkenlerine ekleyip TideCrab'i yeniden başlat (docs/tidecrab.md).",
         );
     };
     let v = s.status_json();
     let mut body = format!(
-        "<h1>StatCrab</h1><p class=\"muted\">Her {} dakikada bir {} içindeki <b>{}/</b> klasörüne yazılır.</p>\
+        "<h1>TideCrab</h1><p class=\"muted\">Her {} dakikada bir {} içindeki <b>{}/</b> klasörüne yazılır.</p>\
 <form method=\"post\" action=\"/refresh\"><button class=\"primary\">Şimdi güncelle</button></form> \
 <form method=\"post\" action=\"/logout\"><button>Çıkış</button></form>",
         v["interval_minutes"],

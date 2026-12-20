@@ -19,7 +19,7 @@ feature together into the full MindCrab, which is what the Docker image
 | `apps/canvascrab` | JSON Canvas board (`web/canvas.js`, `canvas_path`/`read_canvas`/`write_canvas`) |
 | `apps/docscrab` | Docs features: `api` (comments, suggestions, tables, artifacts, shares, export), `export`, `web/docs.js` |
 | `apps/mindcrab` | The full app: notes UI and REST API, and it mounts the feature code above |
-| `apps/statcrab` | Separate, optional app: YouTube, Instagram and TikTok stats, written into MindCrab through a folder-limited connection key (MCP), or into a plain folder. Not part of the full app. Guide: `docs/statcrab.md` |
+| `apps/tidecrab` | Separate, optional app: YouTube, Instagram and TikTok stats, written into MindCrab through a folder-limited connection key (MCP), or into a plain folder. Not part of the full app. Guide: `docs/tidecrab.md` |
 | `web-shared/` | CSS, fonts, icons and i18n used by every app |
 
 So a calendar change shows up under `apps/daycrab/web` and `crates/crab-tasks`, a docs
@@ -50,7 +50,7 @@ the canvas handlers (full app and CanvasCrab).
 | `daycrab` | 3438 | `daycrab.db` | `CRAB_*` |
 | `canvascrab` | 3439 | `canvascrab.db` | `CRAB_*` |
 | `docscrab` | 3440 | `docscrab.db` | `CRAB_*` |
-| `statcrab` (separate) | 3441 | none (talks to MindCrab over MCP) | `STATCRAB_*` |
+| `tidecrab` (separate) | 3441 | none (talks to MindCrab over MCP) | `TIDECRAB_*` |
 
 All apps work on the same Markdown files. What lives only in a database (comments,
 suggestions, share links, activity) belongs to the app that wrote it: comments made in

@@ -274,7 +274,7 @@ Each fact is one Markdown bullet — readable and editable in Obsidian, nothing 
 
 ## Smart tables and charts
 
-**Social stats:** the separate, optional StatCrab app fills `Sosyal/Videolar.md`, `Sosyal/Hesaplar.md` and `Sosyal/Geçmiş.md` from the YouTube, Instagram and TikTok APIs on a schedule. It writes through a MindCrab connection key limited to that folder (Turkish guide: [docs/statcrab.md](docs/statcrab.md)).
+**Social stats:** the separate, optional TideCrab app fills `Sosyal/Videolar.md`, `Sosyal/Hesaplar.md` and `Sosyal/Geçmiş.md` from the YouTube, Instagram and TikTok APIs on a schedule. It writes through a MindCrab connection key limited to that folder (Turkish guide: [docs/tidecrab.md](docs/tidecrab.md)).
 
 A smart table is a pipe table with a schema comment right above it:
 

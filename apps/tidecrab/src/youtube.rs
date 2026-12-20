@@ -57,7 +57,7 @@ pub fn exchange(h: &Http, c: &Creds, code: &str, redirect: &str) -> Result<Token
     let mut t = token_from(&v)?;
     if t.refresh.is_none() {
         bail!(
-            "Google gave no refresh token; remove StatCrab's access in your Google account and connect again"
+            "Google gave no refresh token; remove TideCrab's access in your Google account and connect again"
         );
     }
     if let Ok(ch) = h.get(

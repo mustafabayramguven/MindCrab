@@ -32,7 +32,7 @@ impl Local {
         let app = crab_core::App::open_with_db(
             vault,
             Some(data),
-            "statcrab-vault.db",
+            "tidecrab-vault.db",
             crab_core::Settings::default(),
             None,
         )?;
@@ -53,7 +53,7 @@ impl Sink for Local {
     fn write(&self, path: &str, content: &str, expected: Option<&str>) -> Result<Written> {
         match self
             .app
-            .write_note(path, content, Some(expected.unwrap_or("new")), "statcrab")
+            .write_note(path, content, Some(expected.unwrap_or("new")), "tidecrab")
         {
             Ok(_) => Ok(Written::Ok),
             Err(crab_core::AppError::Conflict(_)) => Ok(Written::Conflict),
@@ -70,7 +70,7 @@ impl Sink for Local {
 
 /// A MindCrab server, reached through its MCP endpoint with a connection key.
 /// Make the key in MindCrab (Settings > Connections) limited to the stats folder,
-/// so StatCrab can't read or change anything else.
+/// so TideCrab can't read or change anything else.
 pub struct MindCrab {
     url: String,
     key: String,
@@ -83,7 +83,7 @@ impl MindCrab {
     pub fn new(base: &str, key: &str) -> Result<MindCrab> {
         let base = base.trim().trim_end_matches('/');
         if !(base.starts_with("http://") || base.starts_with("https://")) {
-            bail!("STATCRAB_MINDCRAB_URL must start with http:// or https://");
+            bail!("TIDECRAB_MINDCRAB_URL must start with http:// or https://");
         }
         let url = if base.ends_with("/mcp") {
             base.to_string()
@@ -94,7 +94,7 @@ impl MindCrab {
             .timeout_global(Some(std::time::Duration::from_secs(60)))
             .http_status_as_error(false)
             .max_redirects(0)
-            .user_agent("statcrab")
+            .user_agent("tidecrab")
             .build()
             .into();
         Ok(MindCrab {
@@ -127,7 +127,7 @@ impl MindCrab {
             .read_json()
             .map_err(|e| anyhow!("MindCrab answered {status} without JSON: {e}"))?;
         if status == 401 || status == 403 {
-            bail!("MindCrab refused the key (HTTP {status}); check STATCRAB_MINDCRAB_KEY");
+            bail!("MindCrab refused the key (HTTP {status}); check TIDECRAB_MINDCRAB_KEY");
         }
         if let Some(e) = v.get("error") {
             bail!(
@@ -214,7 +214,7 @@ mod tests {
     #[test]
     fn local_sink_detects_conflicts() {
         let d = tempfile::tempdir().unwrap();
-        let s = Local::open(d.path(), d.path().join(".statcrab")).unwrap();
+        let s = Local::open(d.path(), d.path().join(".tidecrab")).unwrap();
         assert!(s.read("A/b.md").unwrap().is_none());
         assert!(matches!(s.write("A/b.md", "x", None).unwrap(), Written::Ok));
         assert!(matches!(

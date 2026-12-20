@@ -72,39 +72,39 @@ services:
     user: "1000:1000"
 
   # ---------------------------------------------------------------------------
-  # Optional: StatCrab, YouTube / Instagram / TikTok stats into smart tables
-  # (docs/statcrab.md). It writes into MindCrab with a connection key that you make
+  # Optional: TideCrab, YouTube / Instagram / TikTok stats into smart tables
+  # (docs/tidecrab.md). It writes into MindCrab with a connection key that you make
   # in MindCrab (Settings > Connections), limited to the Sosyal folder. Keys go in
   # .env next to this file, never into the repo.
-  #   docker compose --profile stats up -d statcrab
-  statcrab:
-    image: ghcr.io/mustafabayramguven/statcrab:latest
+  #   docker compose --profile stats up -d tidecrab
+  tidecrab:
+    image: ghcr.io/mustafabayramguven/tidecrab:latest
     profiles: [stats]
-    container_name: statcrab
+    container_name: tidecrab
     restart: unless-stopped
     depends_on: [mindcrab]
     ports: ["3441:3441"]
     volumes:
       # Platform tokens and the login token live here.
-      - ./statcrab:/data/statcrab
+      - ./tidecrab:/data/tidecrab
     environment:
       TZ: Europe/Istanbul
-      STATCRAB_DATA: /data/statcrab
-      STATCRAB_MINDCRAB_URL: http://mindcrab:3436
-      STATCRAB_MINDCRAB_KEY: ${STATCRAB_MINDCRAB_KEY:-}
-      STATCRAB_TOKEN: ${STATCRAB_TOKEN:-}
-      STATCRAB_COOKIE_SECURE: ${STATCRAB_COOKIE_SECURE:-false}
-      # Address StatCrab is reached at from outside, for the platforms' sign-in
+      TIDECRAB_DATA: /data/tidecrab
+      TIDECRAB_MINDCRAB_URL: http://mindcrab:3436
+      TIDECRAB_MINDCRAB_KEY: ${TIDECRAB_MINDCRAB_KEY:-}
+      TIDECRAB_TOKEN: ${TIDECRAB_TOKEN:-}
+      TIDECRAB_COOKIE_SECURE: ${TIDECRAB_COOKIE_SECURE:-false}
+      # Address TideCrab is reached at from outside, for the platforms' sign-in
       # return address (https://ALAN/callback/youtube and so on).
-      STATCRAB_PUBLIC_URL: ${STATCRAB_PUBLIC_URL:-}
-      STATCRAB_YT_CLIENT_ID: ${STATCRAB_YT_CLIENT_ID:-}
-      STATCRAB_YT_CLIENT_SECRET: ${STATCRAB_YT_CLIENT_SECRET:-}
-      STATCRAB_IG_APP_ID: ${STATCRAB_IG_APP_ID:-}
-      STATCRAB_IG_APP_SECRET: ${STATCRAB_IG_APP_SECRET:-}
-      STATCRAB_IG_TOKEN: ${STATCRAB_IG_TOKEN:-}
-      STATCRAB_TIKTOK_CLIENT_KEY: ${STATCRAB_TIKTOK_CLIENT_KEY:-}
-      STATCRAB_TIKTOK_CLIENT_SECRET: ${STATCRAB_TIKTOK_CLIENT_SECRET:-}
-      # STATCRAB_INTERVAL: "360"   # minutes between fetches (15 or more)
-      # STATCRAB_DIR: Sosyal       # folder the notes go into
-    # Match the owner of ./statcrab on the host (id -u / id -g).
+      TIDECRAB_PUBLIC_URL: ${TIDECRAB_PUBLIC_URL:-}
+      TIDECRAB_YT_CLIENT_ID: ${TIDECRAB_YT_CLIENT_ID:-}
+      TIDECRAB_YT_CLIENT_SECRET: ${TIDECRAB_YT_CLIENT_SECRET:-}
+      TIDECRAB_IG_APP_ID: ${TIDECRAB_IG_APP_ID:-}
+      TIDECRAB_IG_APP_SECRET: ${TIDECRAB_IG_APP_SECRET:-}
+      TIDECRAB_IG_TOKEN: ${TIDECRAB_IG_TOKEN:-}
+      TIDECRAB_TIKTOK_CLIENT_KEY: ${TIDECRAB_TIKTOK_CLIENT_KEY:-}
+      TIDECRAB_TIKTOK_CLIENT_SECRET: ${TIDECRAB_TIKTOK_CLIENT_SECRET:-}
+      # TIDECRAB_INTERVAL: "360"   # minutes between fetches (15 or more)
+      # TIDECRAB_DIR: Sosyal       # folder the notes go into
+    # Match the owner of ./tidecrab on the host (id -u / id -g).
     user: "1000:1000"
