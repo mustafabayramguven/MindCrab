@@ -1,10 +1,10 @@
 //! Writes snapshots into smart tables. Rows are matched by a key column and only
-//! the columns MindCrab owns are touched, so columns and notes you add stay put.
+//! the columns TideCrab owns are touched, so columns and notes you add stay put.
 
 use super::{Platform, Snapshot};
+use crate::sink::{Sink, Written};
 use anyhow::{Result, anyhow};
 use crab_core::tables::{self, Table};
-use crab_core::{App, AppError};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
@@ -37,7 +37,7 @@ fn videos_spec() -> Spec {
         file: "Videolar",
         title: "Videolar",
         id: "videolar",
-        intro: "YouTube, Instagram ve TikTok içeriklerin. MindCrab sayıları düzenli olarak resmi API'lerden günceller; eklediğin yeni sütunlara dokunmaz.",
+        intro: "YouTube, Instagram ve TikTok içeriklerin. TideCrab sayıları düzenli olarak resmi API'lerden günceller; eklediğin yeni sütunlara dokunmaz.",
         columns: vec![
             platform_col(),
             json!({"name": "Başlık", "type": "text"}),
@@ -124,7 +124,7 @@ fn f(v: Option<f64>) -> Option<Value> {
     v.map(|x| json!((x * 10.0).round() / 10.0))
 }
 
-pub fn write(app: &App, dir: &str, snaps: &[Snapshot]) -> Result<()> {
+pub fn write(sink: &dyn Sink, dir: &str, snaps: &[Snapshot]) -> Result<()> {
     let stamp = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
 
     let mut video_rows = Vec::new();
@@ -185,9 +185,9 @@ pub fn write(app: &App, dir: &str, snaps: &[Snapshot]) -> Result<()> {
         }
     }
 
-    upsert(app, dir, &videos_spec(), &video_rows)?;
-    upsert(app, dir, &accounts_spec(), &account_rows)?;
-    upsert(app, dir, &history_spec(), &[day])?;
+    upsert(sink, dir, &videos_spec(), &video_rows)?;
+    upsert(sink, dir, &accounts_spec(), &account_rows)?;
+    upsert(sink, dir, &history_spec(), &[day])?;
     Ok(())
 }
 
@@ -279,7 +279,7 @@ fn merge(content: Option<&str>, spec: &Spec, rows: &[Row]) -> Result<String> {
     Ok(tables::splice(&content, t.start, t.end, &t.to_markdown()))
 }
 
-fn upsert(app: &App, dir: &str, spec: &Spec, rows: &[Row]) -> Result<()> {
+fn upsert(sink: &dyn Sink, dir: &str, spec: &Spec, rows: &[Row]) -> Result<()> {
     if rows.is_empty() {
         return Ok(());
     }
@@ -290,20 +290,19 @@ fn upsert(app: &App, dir: &str, spec: &Spec, rows: &[Row]) -> Result<()> {
     };
     // One retry when the note changes between our read and write (someone typing).
     for attempt in 0..2 {
-        let current = if app.vault.exists(&path) {
-            Some(app.vault.read(&path)?)
-        } else {
-            None
-        };
-        let updated = merge(current.as_deref(), spec, rows)?;
-        if current.as_deref() == Some(updated.as_str()) {
+        let current = sink.read(&path)?;
+        let text = current.as_ref().map(|(t, _)| t.as_str());
+        let updated = merge(text, spec, rows)?;
+        if text == Some(updated.as_str()) {
             return Ok(());
         }
-        let hash = current.as_deref().map(crab_core::index::hash);
-        match app.write_note(&path, &updated, hash.as_deref(), "social") {
-            Ok(_) => return Ok(()),
-            Err(AppError::Conflict(_)) if attempt == 0 => continue,
-            Err(e) => return Err(anyhow!("{path}: {e}")),
+        let hash = current.as_ref().map(|(_, h)| h.as_str());
+        match sink.write(&path, &updated, hash)? {
+            Written::Ok => return Ok(()),
+            Written::Conflict if attempt == 0 => continue,
+            Written::Conflict => {
+                return Err(anyhow!("{path}: changed while writing; next run retries"));
+            }
         }
     }
     Ok(())
@@ -313,6 +312,10 @@ fn upsert(app: &App, dir: &str, spec: &Spec, rows: &[Row]) -> Result<()> {
 mod tests {
     use super::super::{Account, Video};
     use super::*;
+
+    fn local(p: &std::path::Path) -> crate::sink::Local {
+        crate::sink::Local::open(p, p.join(".tidecrab")).unwrap()
+    }
 
     fn snap(views: u64) -> Snapshot {
         Snapshot {
@@ -353,9 +356,9 @@ mod tests {
         let spec = videos_spec();
         let rows = |s: &Snapshot| {
             let d = tempfile::tempdir().unwrap();
-            let app = App::open(d.path(), None, Default::default()).unwrap();
-            write(&app, "Sosyal", std::slice::from_ref(s)).unwrap();
-            app.vault.read("Sosyal/Videolar.md").unwrap()
+            let sink = local(d.path());
+            write(&sink, "Sosyal", std::slice::from_ref(s)).unwrap();
+            sink.read("Sosyal/Videolar.md").unwrap().unwrap().0
         };
         let first = rows(&snap(100));
         let t = tables::pick(&tables::find(&first), Some("videolar"))
@@ -375,9 +378,6 @@ mod tests {
             .unwrap();
         let edited = tables::splice(&first, tt.start, tt.end, &tt.to_markdown());
         let merged = merge(Some(&edited), &spec, &{
-            let d = tempfile::tempdir().unwrap();
-            let app = App::open(d.path(), None, Default::default()).unwrap();
-            let _ = app;
             let mut r = Row::new();
             r.insert("Link".into(), json!("https://youtu.be/a"));
             r.insert("İzlenme".into(), json!(250));
@@ -404,16 +404,16 @@ mod tests {
     #[test]
     fn history_is_one_row_per_day() {
         let d = tempfile::tempdir().unwrap();
-        let app = App::open(d.path(), None, Default::default()).unwrap();
-        write(&app, "Sosyal", &[snap(1)]).unwrap();
-        write(&app, "Sosyal", &[snap(2)]).unwrap();
-        let h = app.vault.read("Sosyal/Geçmiş.md").unwrap();
+        let sink = local(d.path());
+        write(&sink, "Sosyal", &[snap(1)]).unwrap();
+        write(&sink, "Sosyal", &[snap(2)]).unwrap();
+        let h = sink.read("Sosyal/Geçmiş.md").unwrap().unwrap().0;
         let t = tables::pick(&tables::find(&h), Some("gecmis"))
             .unwrap()
             .clone();
         assert_eq!(t.rows.len(), 1);
         assert_eq!(t.rows[0][1], "120");
-        let acc = app.vault.read("Sosyal/Hesaplar.md").unwrap();
+        let acc = sink.read("Sosyal/Hesaplar.md").unwrap().unwrap().0;
         assert!(acc.contains("shabyous"));
     }
 }

@@ -386,21 +386,12 @@ fn main() -> Result<()> {
             }
             watch::spawn(app.core_arc());
             watch::spawn_periodic(app.core_arc(), std::time::Duration::from_secs(300));
-            let social_cfg = socialcrab::Config::from_env();
-            let social = if social_cfg.any() {
-                let s = socialcrab::Social::new(app.core_arc(), social_cfg)?;
-                s.spawn();
-                Some(s)
-            } else {
-                None
-            };
             let cfg = server::Config {
                 web_token,
                 mcp_token,
                 mcp_read_only: cli.mcp_read_only,
                 mcp_profile: profile,
                 cookie_secure: cli.cookie_secure,
-                social,
             };
             let router = server::router(server::shared(app, cfg));
             let addr = format!("{}:{}", cli.host, cli.port);

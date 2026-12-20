@@ -1247,7 +1247,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "socialcrab",
  "subtle",
  "tempfile",
  "tokio",
@@ -1841,28 +1840,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 
 [[package]]
-name = "socialcrab"
-version = "1.4.0"
-dependencies = [
- "anyhow",
- "axum",
- "chrono",
- "clap",
- "crab-core",
- "crab-http",
- "getrandom 0.4.3",
- "hex",
- "serde",
- "serde_json",
- "subtle",
- "tempfile",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "ureq",
-]
-
-[[package]]
 name = "socket2"
 version = "0.6.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2012,6 +1989,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad99c4c6d32803332c548b1af0540b357b3f5fc0be8f6c6bfe8b2e6ae784070"
 dependencies = [
  "cfg-if",
+]
+
+[[package]]
+name = "tidecrab"
+version = "1.4.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "chrono",
+ "clap",
+ "crab-core",
+ "crab-http",
+ "getrandom 0.4.3",
+ "hex",
+ "serde",
+ "serde_json",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "ureq",
 ]
 
 [[package]]

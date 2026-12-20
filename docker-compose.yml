@@ -23,17 +23,6 @@ services:
       # MINDCRAB_EMBED_KEY: ${GEMINI_API_KEY:-}
       # Set to "true" when served over HTTPS (reverse proxy).
       MINDCRAB_COOKIE_SECURE: ${MINDCRAB_COOKIE_SECURE:-false}
-      # YouTube / Instagram / TikTok stats into smart tables (docs/sosyal.md).
-      # Keys go in .env next to this file, never into the repo. Empty = off.
-      MINDCRAB_PUBLIC_URL: ${MINDCRAB_PUBLIC_URL:-}
-      MINDCRAB_YT_CLIENT_ID: ${MINDCRAB_YT_CLIENT_ID:-}
-      MINDCRAB_YT_CLIENT_SECRET: ${MINDCRAB_YT_CLIENT_SECRET:-}
-      MINDCRAB_IG_APP_ID: ${MINDCRAB_IG_APP_ID:-}
-      MINDCRAB_IG_APP_SECRET: ${MINDCRAB_IG_APP_SECRET:-}
-      MINDCRAB_IG_TOKEN: ${MINDCRAB_IG_TOKEN:-}
-      MINDCRAB_TIKTOK_CLIENT_KEY: ${MINDCRAB_TIKTOK_CLIENT_KEY:-}
-      MINDCRAB_TIKTOK_CLIENT_SECRET: ${MINDCRAB_TIKTOK_CLIENT_SECRET:-}
-      # MINDCRAB_SOCIAL_INTERVAL: "360"   # minutes between fetches (15 or more)
     # Match the owner of ./vault on the host (id -u / id -g).
     user: "1000:1000"
 
@@ -82,20 +71,40 @@ services:
       MINDCRAB_MCP_TOKEN: ${MINDCRAB_MCP_TOKEN:-}
     user: "1000:1000"
 
-  socialcrab:
-    image: ghcr.io/mustafabayramguven/socialcrab:latest
-    profiles: [features]
+  # ---------------------------------------------------------------------------
+  # Optional: TideCrab, YouTube / Instagram / TikTok stats into smart tables
+  # (docs/tidecrab.md). It writes into MindCrab with a connection key that you make
+  # in MindCrab (Settings > Connections), limited to the Sosyal folder. Keys go in
+  # .env next to this file, never into the repo.
+  #   docker compose --profile stats up -d tidecrab
+  tidecrab:
+    image: ghcr.io/mustafabayramguven/tidecrab:latest
+    profiles: [stats]
+    container_name: tidecrab
     restart: unless-stopped
+    depends_on: [mindcrab]
     ports: ["3441:3441"]
-    volumes: [./vault:/data/vault]
+    volumes:
+      # Platform tokens and the login token live here.
+      - ./tidecrab:/data/tidecrab
     environment:
-      <<: *feature-env
-      MINDCRAB_PUBLIC_URL: ${SOCIALCRAB_PUBLIC_URL:-}
-      MINDCRAB_YT_CLIENT_ID: ${MINDCRAB_YT_CLIENT_ID:-}
-      MINDCRAB_YT_CLIENT_SECRET: ${MINDCRAB_YT_CLIENT_SECRET:-}
-      MINDCRAB_IG_APP_ID: ${MINDCRAB_IG_APP_ID:-}
-      MINDCRAB_IG_APP_SECRET: ${MINDCRAB_IG_APP_SECRET:-}
-      MINDCRAB_IG_TOKEN: ${MINDCRAB_IG_TOKEN:-}
-      MINDCRAB_TIKTOK_CLIENT_KEY: ${MINDCRAB_TIKTOK_CLIENT_KEY:-}
-      MINDCRAB_TIKTOK_CLIENT_SECRET: ${MINDCRAB_TIKTOK_CLIENT_SECRET:-}
+      TZ: Europe/Istanbul
+      TIDECRAB_DATA: /data/tidecrab
+      TIDECRAB_MINDCRAB_URL: http://mindcrab:3436
+      TIDECRAB_MINDCRAB_KEY: ${TIDECRAB_MINDCRAB_KEY:-}
+      TIDECRAB_TOKEN: ${TIDECRAB_TOKEN:-}
+      TIDECRAB_COOKIE_SECURE: ${TIDECRAB_COOKIE_SECURE:-false}
+      # Address TideCrab is reached at from outside, for the platforms' sign-in
+      # return address (https://ALAN/callback/youtube and so on).
+      TIDECRAB_PUBLIC_URL: ${TIDECRAB_PUBLIC_URL:-}
+      TIDECRAB_YT_CLIENT_ID: ${TIDECRAB_YT_CLIENT_ID:-}
+      TIDECRAB_YT_CLIENT_SECRET: ${TIDECRAB_YT_CLIENT_SECRET:-}
+      TIDECRAB_IG_APP_ID: ${TIDECRAB_IG_APP_ID:-}
+      TIDECRAB_IG_APP_SECRET: ${TIDECRAB_IG_APP_SECRET:-}
+      TIDECRAB_IG_TOKEN: ${TIDECRAB_IG_TOKEN:-}
+      TIDECRAB_TIKTOK_CLIENT_KEY: ${TIDECRAB_TIKTOK_CLIENT_KEY:-}
+      TIDECRAB_TIKTOK_CLIENT_SECRET: ${TIDECRAB_TIKTOK_CLIENT_SECRET:-}
+      # TIDECRAB_INTERVAL: "360"   # minutes between fetches (15 or more)
+      # TIDECRAB_DIR: Sosyal       # folder the notes go into
+    # Match the owner of ./tidecrab on the host (id -u / id -g).
     user: "1000:1000"
