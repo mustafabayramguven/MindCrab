@@ -2,7 +2,7 @@
 //! media list and per-media insights. Needs a Business or Creator account.
 
 use super::http::{Http, float, num, with_query};
-use super::{Account, Creds, Platform, Snapshot, Token, Video};
+use super::{Account, Creds, Day, Options, Platform, Slice, Snapshot, Story, Table, Token, Video};
 use anyhow::{Result, anyhow, bail};
 use serde_json::Value;
 
@@ -83,12 +83,19 @@ pub fn refresh(h: &Http, token: &str) -> Result<Token> {
     long_token(&v)
 }
 
-/// Insight metrics that exist for each kind of media.
-fn metrics(product: &str, media_type: &str) -> Option<&'static str> {
+/// Insight metrics that exist for each kind of media: the full set, then a safe
+/// fallback (some metrics are still "in development" and may be refused).
+fn metrics(product: &str, media_type: &str) -> Option<(&'static str, &'static str)> {
     match (product, media_type) {
         (_, _) if product == "STORY" => None,
-        ("REELS", _) => Some("views,reach,saved,shares,ig_reels_avg_watch_time"),
-        (_, "VIDEO" | "IMAGE" | "CAROUSEL_ALBUM") => Some("views,reach,saved,shares"),
+        ("REELS", _) => Some((
+            "views,reach,saved,shares,total_interactions,ig_reels_avg_watch_time,ig_reels_video_view_total_time,reels_skip_rate",
+            "views,reach,saved,shares,ig_reels_avg_watch_time",
+        )),
+        (_, "VIDEO" | "IMAGE" | "CAROUSEL_ALBUM") => Some((
+            "views,reach,saved,shares,total_interactions,profile_visits,follows",
+            "views,reach,saved,shares",
+        )),
         _ => None,
     }
 }
@@ -102,7 +109,8 @@ fn kind(product: &str, media_type: &str) -> &'static str {
     }
 }
 
-pub fn fetch(h: &Http, token: &str, max: usize) -> Result<Snapshot> {
+pub fn fetch(h: &Http, token: &str, o: &Options) -> Result<Snapshot> {
+    let max = o.max;
     let mut notes = Vec::new();
     let me = h.get(
         &format!("{GRAPH}/{VERSION}/me"),
@@ -178,6 +186,7 @@ pub fn fetch(h: &Http, token: &str, max: usize) -> Result<Snapshot> {
         let product = m["media_product_type"].as_str().unwrap_or("FEED");
         let mtype = m["media_type"].as_str().unwrap_or("");
         let mut vid = Video {
+            id: id.to_string(),
             title: super::clean_title(m["caption"].as_str().unwrap_or("")),
             url: m["permalink"].as_str().unwrap_or("").to_string(),
             date: m["timestamp"]
@@ -191,12 +200,15 @@ pub fn fetch(h: &Http, token: &str, max: usize) -> Result<Snapshot> {
             comments: num(&m["comments_count"]),
             ..Default::default()
         };
-        if let Some(ms) = metrics(product, mtype) {
-            match h.get(
-                &format!("{GRAPH}/{VERSION}/{id}/insights"),
-                &[("metric", ms), ("access_token", token)],
-                None,
-            ) {
+        if let Some((full, safe)) = metrics(product, mtype) {
+            let get = |ms: &str| {
+                h.get(
+                    &format!("{GRAPH}/{VERSION}/{id}/insights"),
+                    &[("metric", ms), ("access_token", token)],
+                    None,
+                )
+            };
+            match get(full).or_else(|_| get(safe)) {
                 Ok(ins) => apply_insights(&mut vid, &ins),
                 Err(_) => failed += 1,
             }
@@ -215,30 +227,356 @@ pub fn fetch(h: &Http, token: &str, max: usize) -> Result<Snapshot> {
     }
     account.total_views = any_views.then_some(views_sum);
     account.total_likes = Some(likes_sum);
-    Ok(Snapshot {
-        platform: Platform::Instagram,
-        account,
-        videos,
-        notes,
-    })
+    let user_id = me["user_id"]
+        .as_str()
+        .map(String::from)
+        .or_else(|| me["user_id"].as_u64().map(|n| n.to_string()))
+        .unwrap_or_else(|| "me".into());
+    let mut snap = Snapshot::new(Platform::Instagram, account);
+    snap.videos = videos;
+    snap.notes = notes;
+    let ctx = Ctx {
+        h,
+        token,
+        user: &user_id,
+    };
+    if let Err(e) = ctx.recent(&mut snap) {
+        snap.notes.push(format!("account insights skipped: {e:#}"));
+    }
+    if let Err(e) = ctx.days(&mut snap) {
+        snap.notes.push(format!("daily insights skipped: {e:#}"));
+    }
+    ctx.demographics(&mut snap);
+    if let Err(e) = ctx.stories(&username, &mut snap) {
+        snap.notes.push(format!("stories skipped: {e:#}"));
+    }
+    Ok(snap)
+}
+
+struct Ctx<'a> {
+    h: &'a Http,
+    token: &'a str,
+    user: &'a str,
+}
+
+/// The single value of an insight entry (`values[0].value` or `total_value.value`).
+fn value(m: &Value) -> &Value {
+    if m["values"].is_array() {
+        &m["values"][0]["value"]
+    } else {
+        &m["total_value"]["value"]
+    }
+}
+
+/// `(dimension value, count)` pairs of the first breakdown of an insight entry.
+fn breakdown(m: &Value) -> Vec<(String, u64)> {
+    m["total_value"]["breakdowns"][0]["results"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| {
+            let dims = r["dimension_values"].as_array()?;
+            // Demographics put the timeframe first; the value we want is last.
+            let key = dims.last()?.as_str()?.to_string();
+            Some((key, num(&r["value"])?))
+        })
+        .collect()
+}
+
+const ACCOUNT_METRICS: &str =
+    "reach,profile_views,accounts_engaged,total_interactions,website_clicks,views";
+
+impl Ctx<'_> {
+    fn insights(&self, q: &[(&str, &str)]) -> Result<Value> {
+        let mut query = q.to_vec();
+        query.push(("access_token", self.token));
+        self.h.get(
+            &format!("{GRAPH}/{VERSION}/{}/insights", self.user),
+            &query,
+            None,
+        )
+    }
+
+    fn window() -> (String, String) {
+        let now = chrono::Utc::now().timestamp();
+        ((now - 28 * 86400).to_string(), now.to_string())
+    }
+
+    /// Account totals over the last 28 days.
+    fn recent(&self, snap: &mut Snapshot) -> Result<()> {
+        let (since, until) = Self::window();
+        let period = |ms: &str| {
+            self.insights(&[
+                ("metric", ms),
+                ("period", "day"),
+                ("metric_type", "total_value"),
+                ("since", &since),
+                ("until", &until),
+            ])
+        };
+        // All at once; if one metric is refused, ask one by one.
+        let mut entries: Vec<Value> = match period(ACCOUNT_METRICS) {
+            Ok(v) => v["data"].as_array().cloned().unwrap_or_default(),
+            Err(_) => ACCOUNT_METRICS
+                .split(',')
+                .filter_map(|m| period(m).ok())
+                .filter_map(|v| v["data"][0].as_object().map(|o| Value::Object(o.clone())))
+                .collect(),
+        };
+        if entries.is_empty() {
+            bail!("Instagram returned no account insights");
+        }
+        if let Ok(v) = self.insights(&[
+            ("metric", "follows_and_unfollows"),
+            ("period", "day"),
+            ("metric_type", "total_value"),
+            ("breakdown", "follow_type"),
+            ("since", &since),
+            ("until", &until),
+        ]) {
+            entries.extend(v["data"].as_array().cloned().unwrap_or_default());
+        }
+        let r = &mut snap.account.recent;
+        for m in &entries {
+            let v = value(m);
+            match m["name"].as_str().unwrap_or("") {
+                "reach" => r.reach = num(v),
+                "profile_views" => r.profile_views = num(v),
+                "accounts_engaged" => r.engaged = num(v),
+                "total_interactions" => r.interactions = num(v),
+                "website_clicks" => r.website_clicks = num(v),
+                "views" => r.views = num(v),
+                "follows_and_unfollows" => {
+                    for (k, n) in breakdown(m) {
+                        match k.as_str() {
+                            "FOLLOWER" => r.new_followers = Some(n),
+                            "NON_FOLLOWER" => r.lost_followers = Some(n),
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Daily reach and follower count (time series) for the last 28 days.
+    fn days(&self, snap: &mut Snapshot) -> Result<()> {
+        let (since, until) = Self::window();
+        let mut by_day: Vec<Day> = Vec::new();
+        let mut errors = 0;
+        for metric in ["reach", "follower_count"] {
+            let v = match self.insights(&[
+                ("metric", metric),
+                ("period", "day"),
+                ("metric_type", "time_series"),
+                ("since", &since),
+                ("until", &until),
+            ]) {
+                Ok(v) => v,
+                Err(_) => {
+                    errors += 1;
+                    continue;
+                }
+            };
+            for p in v["data"][0]["values"].as_array().into_iter().flatten() {
+                let date: String = p["end_time"]
+                    .as_str()
+                    .unwrap_or("")
+                    .chars()
+                    .take(10)
+                    .collect();
+                if date.is_empty() {
+                    continue;
+                }
+                let i = match by_day.iter().position(|d| d.date == date) {
+                    Some(i) => i,
+                    None => {
+                        by_day.push(Day {
+                            date,
+                            ..Default::default()
+                        });
+                        by_day.len() - 1
+                    }
+                };
+                if metric == "reach" {
+                    by_day[i].reach = num(&p["value"]);
+                } else {
+                    by_day[i].followers = num(&p["value"]);
+                }
+            }
+        }
+        if errors == 2 {
+            bail!("Instagram returned no daily insights");
+        }
+        by_day.sort_by(|a, b| a.date.cmp(&b.date));
+        snap.days = by_day;
+        Ok(())
+    }
+
+    /// Follower and engaged-audience age, gender, country and city.
+    fn demographics(&self, snap: &mut Snapshot) {
+        let mut skipped = 0;
+        for (metric, who) in [
+            ("follower_demographics", "Takipçi"),
+            ("engaged_audience_demographics", "Etkileşen kitle"),
+        ] {
+            for (dim, kind) in [
+                ("age", "yaş"),
+                ("gender", "cinsiyet"),
+                ("country", "ülke"),
+                ("city", "şehir"),
+            ] {
+                let v = match self.insights(&[
+                    ("metric", metric),
+                    ("period", "lifetime"),
+                    ("timeframe", "this_month"),
+                    ("breakdown", dim),
+                    ("metric_type", "total_value"),
+                ]) {
+                    Ok(v) => v,
+                    Err(_) => {
+                        skipped += 1;
+                        continue;
+                    }
+                };
+                let parts = breakdown(&v["data"][0]);
+                let total: u64 = parts.iter().map(|(_, n)| n).sum();
+                for (k, n) in parts {
+                    let value = match (dim, k.as_str()) {
+                        ("gender", "F") => "Kadın".to_string(),
+                        ("gender", "M") => "Erkek".to_string(),
+                        ("gender", "U") => "Belirtilmemiş".to_string(),
+                        _ => k,
+                    };
+                    snap.breakdowns.push((
+                        Table::Audience,
+                        Slice {
+                            kind: format!("{who} {kind}"),
+                            value,
+                            share: (total > 0).then(|| n as f64 * 100.0 / total as f64),
+                            count: Some(n),
+                            ..Default::default()
+                        },
+                    ));
+                }
+            }
+        }
+        if skipped > 0 {
+            snap.notes.push(format!(
+                "{skipped} audience breakdowns unavailable (Instagram needs 100+ followers or engagements)"
+            ));
+        }
+    }
+
+    /// Stories live 24 hours, and so do their insights: each run saves what is
+    /// up now, and rows of older stories stay in the note.
+    fn stories(&self, username: &str, snap: &mut Snapshot) -> Result<()> {
+        let v = self.h.get(
+            &format!("{GRAPH}/{VERSION}/{}/stories", self.user),
+            &[
+                ("fields", "id,media_type,permalink,timestamp"),
+                ("access_token", self.token),
+            ],
+            None,
+        )?;
+        let mut few = 0;
+        for m in v["data"].as_array().into_iter().flatten() {
+            let id = m["id"].as_str().unwrap_or("");
+            if id.is_empty() {
+                continue;
+            }
+            let mut st = Story {
+                url: m["permalink"]
+                    .as_str()
+                    .filter(|p| !p.is_empty())
+                    .map(String::from)
+                    .unwrap_or_else(|| {
+                        format!("https://www.instagram.com/stories/{username}/{id}/")
+                    }),
+                date: m["timestamp"]
+                    .as_str()
+                    .unwrap_or("")
+                    .chars()
+                    .take(10)
+                    .collect(),
+                kind: if m["media_type"].as_str() == Some("VIDEO") {
+                    "Video".into()
+                } else {
+                    "Fotoğraf".into()
+                },
+                ..Default::default()
+            };
+            let get = |q: &[(&str, &str)]| {
+                let mut query = q.to_vec();
+                query.push(("access_token", self.token));
+                self.h
+                    .get(&format!("{GRAPH}/{VERSION}/{id}/insights"), &query, None)
+            };
+            match get(&[(
+                "metric",
+                "views,reach,replies,shares,total_interactions,follows,profile_visits",
+            )]) {
+                Ok(ins) => {
+                    for m in ins["data"].as_array().into_iter().flatten() {
+                        let v = num(value(m));
+                        match m["name"].as_str().unwrap_or("") {
+                            "views" => st.views = v,
+                            "reach" => st.reach = v,
+                            "replies" => st.replies = v,
+                            "shares" => st.shares = v,
+                            "total_interactions" => st.interactions = v,
+                            "follows" => st.follows = v,
+                            "profile_visits" => st.profile_visits = v,
+                            _ => {}
+                        }
+                    }
+                }
+                // Fewer than 5 viewers: Instagram keeps the numbers back.
+                Err(_) => few += 1,
+            }
+            if let Ok(nav) = get(&[
+                ("metric", "navigation"),
+                ("breakdown", "story_navigation_action_type"),
+            ]) {
+                for (k, n) in breakdown(&nav["data"][0]) {
+                    match k.as_str() {
+                        "TAP_FORWARD" => st.tap_forward = Some(n),
+                        "TAP_BACK" => st.tap_back = Some(n),
+                        "TAP_EXIT" => st.tap_exit = Some(n),
+                        "SWIPE_FORWARD" => st.swipe_forward = Some(n),
+                        _ => {}
+                    }
+                }
+            }
+            snap.stories.push(st);
+        }
+        if few > 0 {
+            snap.notes
+                .push(format!("{few} stories have too few viewers for insights"));
+        }
+        Ok(())
+    }
 }
 
 fn apply_insights(v: &mut Video, ins: &Value) {
     for m in ins["data"].as_array().into_iter().flatten() {
-        let val = if m["values"].is_array() {
-            &m["values"][0]["value"]
-        } else {
-            &m["total_value"]["value"]
-        };
+        let val = value(m);
         match m["name"].as_str().unwrap_or("") {
             "views" => v.views = num(val),
             "reach" => v.reach = num(val),
             "saved" => v.saves = num(val),
             "shares" => v.shares = num(val),
+            "total_interactions" => v.interactions = num(val),
+            "profile_visits" => v.profile_visits = num(val),
+            "follows" => v.new_followers = num(val),
+            "reels_skip_rate" => v.skip_pct = float(val),
             // Milliseconds.
             "ig_reels_avg_watch_time" => {
                 v.avg_watch_s = float(val).map(|ms| (ms / 100.0).round() / 10.0)
             }
+            "ig_reels_video_view_total_time" => v.minutes = float(val).map(|ms| ms / 60_000.0),
             _ => {}
         }
     }
@@ -268,16 +606,28 @@ mod tests {
     }
 
     #[test]
+    fn reads_breakdowns() {
+        let m = json!({"total_value":{"breakdowns":[{"dimension_keys":["timeframe","country"],
+            "results":[{"dimension_values":["THIS_MONTH","TR"],"value":7},
+                       {"dimension_values":["THIS_MONTH","DE"],"value":3}]}]}});
+        assert_eq!(
+            breakdown(&m),
+            vec![("TR".to_string(), 7), ("DE".to_string(), 3)]
+        );
+    }
+
+    #[test]
     fn picks_metrics_per_media() {
         assert!(
             metrics("REELS", "VIDEO")
                 .unwrap()
-                .contains("ig_reels_avg_watch_time")
+                .0
+                .contains("reels_skip_rate")
         );
         assert_eq!(metrics("STORY", "IMAGE"), None);
         assert_eq!(
-            metrics("FEED", "CAROUSEL_ALBUM"),
-            Some("views,reach,saved,shares")
+            metrics("FEED", "CAROUSEL_ALBUM").unwrap().1,
+            "views,reach,saved,shares"
         );
         assert_eq!(kind("REELS", "VIDEO"), "Reel");
     }

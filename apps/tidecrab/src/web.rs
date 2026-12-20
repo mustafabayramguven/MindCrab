@@ -243,6 +243,8 @@ async fn disconnect(AxState(st): St, Path(p): Path<String>, headers: HeaderMap) 
 #[derive(Deserialize)]
 struct CallbackQ {
     code: Option<String>,
+    /// TikTok API for Business sends the code as `auth_code`.
+    auth_code: Option<String>,
     state: Option<String>,
     error: Option<String>,
     error_description: Option<String>,
@@ -260,10 +262,10 @@ async fn callback(AxState(st): St, Path(p): Path<String>, Query(q): Query<Callba
         let d = q.error_description.unwrap_or_default();
         return page_msg(
             StatusCode::BAD_REQUEST,
-            &format!("{} bağlanmadı: {e} {d}", p.label()),
+            &format!("{} bağlanmadı: {e} {d}", p.name()),
         );
     }
-    let (Some(code), Some(state)) = (q.code, q.state) else {
+    let (Some(code), Some(state)) = (q.code.or(q.auth_code), q.state) else {
         return page_msg(StatusCode::BAD_REQUEST, "Eksik yanıt (code/state yok).");
     };
     let res = tokio::task::spawn_blocking(move || s.finish(p, &state, &code)).await;
@@ -272,12 +274,12 @@ async fn callback(AxState(st): St, Path(p): Path<String>, Query(q): Query<Callba
             StatusCode::OK,
             &format!(
                 "✓ {} bağlandı ({name}). Veriler birkaç saniye içinde notlara yazılacak.",
-                p.label()
+                p.name()
             ),
         ),
         Ok(Err(e)) => page_msg(
             StatusCode::BAD_REQUEST,
-            &format!("{} bağlanmadı: {e:#}", p.label()),
+            &format!("{} bağlanmadı: {e:#}", p.name()),
         ),
         Err(e) => page_msg(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     }
@@ -327,7 +329,7 @@ async fn page(AxState(st): St) -> Response {
     }
     for p in Platform::ALL {
         let x = &v["platforms"][p.key()];
-        let mut card = format!("<div class=\"card\"><b>{}</b> ", p.label());
+        let mut card = format!("<div class=\"card\"><b>{}</b> ", p.name());
         if !x["configured"].as_bool().unwrap_or(false) {
             card.push_str("<span class=\"muted\">anahtar girilmemiş</span>");
         } else if x["connected"].as_bool().unwrap_or(false) {

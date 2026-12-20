@@ -12,6 +12,7 @@ mod http;
 mod instagram;
 mod sheet;
 mod tiktok;
+mod tiktok_business;
 mod tokens;
 mod youtube;
 
@@ -34,16 +35,26 @@ pub enum Platform {
     YouTube,
     Instagram,
     TikTok,
+    /// TikTok through the API for Business (Accounts API): watch time, retention,
+    /// traffic sources and audience on top of the public counts.
+    #[serde(rename = "tiktok-business")]
+    TikTokBusiness,
 }
 
 impl Platform {
-    pub const ALL: [Platform; 3] = [Platform::YouTube, Platform::Instagram, Platform::TikTok];
+    pub const ALL: [Platform; 4] = [
+        Platform::YouTube,
+        Platform::Instagram,
+        Platform::TikTok,
+        Platform::TikTokBusiness,
+    ];
 
     pub fn parse(s: &str) -> Option<Platform> {
         match s.to_ascii_lowercase().as_str() {
             "youtube" | "yt" => Some(Platform::YouTube),
             "instagram" | "ig" => Some(Platform::Instagram),
             "tiktok" | "tt" => Some(Platform::TikTok),
+            "tiktok-business" | "ttb" => Some(Platform::TikTokBusiness),
             _ => None,
         }
     }
@@ -53,14 +64,24 @@ impl Platform {
             Platform::YouTube => "youtube",
             Platform::Instagram => "instagram",
             Platform::TikTok => "tiktok",
+            Platform::TikTokBusiness => "tiktok-business",
         }
     }
 
+    /// The platform as it appears in the notes (both TikTok APIs are "TikTok").
     pub fn label(self) -> &'static str {
         match self {
             Platform::YouTube => "YouTube",
             Platform::Instagram => "Instagram",
-            Platform::TikTok => "TikTok",
+            Platform::TikTok | Platform::TikTokBusiness => "TikTok",
+        }
+    }
+
+    /// The connection's name on TideCrab's own page.
+    pub fn name(self) -> &'static str {
+        match self {
+            Platform::TikTokBusiness => "TikTok İşletme",
+            p => p.label(),
         }
     }
 }
@@ -86,6 +107,14 @@ pub struct Config {
     pub tiktok: Option<Creds>,
     /// A long-lived Instagram token pasted from the Meta dashboard (no OAuth round trip).
     pub instagram_token: Option<String>,
+    /// TikTok API for Business app id and secret (Accounts API).
+    pub tiktok_business: Option<Creds>,
+    /// The app's "TikTok account holder authorization URL" from the TikTok for Business portal.
+    pub tiktok_business_auth: Option<String>,
+    /// Ask YouTube for revenue too (needs a monetized channel).
+    pub youtube_revenue: bool,
+    /// Newest videos per platform that get an audience retention curve.
+    pub retention_videos: usize,
 }
 
 fn env(name: &str) -> Option<String> {
@@ -126,6 +155,14 @@ impl Config {
                 "TIDECRAB_TIKTOK_CLIENT_SECRET",
             ),
             instagram_token: env("TIDECRAB_IG_TOKEN"),
+            tiktok_business: creds("TIDECRAB_TTB_APP_ID", "TIDECRAB_TTB_SECRET"),
+            tiktok_business_auth: env("TIDECRAB_TTB_AUTH_URL"),
+            youtube_revenue: env("TIDECRAB_YT_REVENUE")
+                .is_some_and(|v| matches!(v.as_str(), "1" | "true" | "yes" | "evet")),
+            retention_videos: env("TIDECRAB_RETENTION_VIDEOS")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(20usize)
+                .min(200),
         }
     }
 
@@ -134,6 +171,10 @@ impl Config {
             Platform::YouTube => self.youtube.as_ref(),
             Platform::Instagram => self.instagram.as_ref(),
             Platform::TikTok => self.tiktok.as_ref(),
+            Platform::TikTokBusiness => self
+                .tiktok_business
+                .as_ref()
+                .filter(|_| self.tiktok_business_auth.is_some()),
         }
     }
 
@@ -142,12 +183,31 @@ impl Config {
         self.creds(p).is_some() || (p == Platform::Instagram && self.instagram_token.is_some())
     }
 
+    fn options(&self) -> Options {
+        Options {
+            max: self.max_items,
+            retention: self.retention_videos,
+            revenue: self.youtube_revenue,
+        }
+    }
+
     pub fn any(&self) -> bool {
         Platform::ALL.iter().any(|p| self.configured(*p))
     }
 }
 
 // ------------------------------------------------------------------ data
+
+/// What a fetch asks for.
+#[derive(Debug, Clone, Copy)]
+pub struct Options {
+    /// Most recent videos/posts.
+    pub max: usize,
+    /// Newest videos that get a retention curve.
+    pub retention: usize,
+    /// YouTube revenue (monetized channels only).
+    pub revenue: bool,
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct Account {
@@ -158,10 +218,29 @@ pub struct Account {
     pub total_views: Option<u64>,
     pub total_likes: Option<u64>,
     pub items: Option<u64>,
+    /// Totals over the last 28 days.
+    pub recent: Recent,
+}
+
+/// Account totals over the last 28 days (what the Studio / Insights overview shows).
+#[derive(Debug, Clone, Default)]
+pub struct Recent {
+    pub views: Option<u64>,
+    pub minutes: Option<f64>,
+    pub new_followers: Option<u64>,
+    pub lost_followers: Option<u64>,
+    pub profile_views: Option<u64>,
+    pub reach: Option<u64>,
+    pub engaged: Option<u64>,
+    pub interactions: Option<u64>,
+    pub website_clicks: Option<u64>,
+    pub revenue: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct Video {
+    /// The platform's own id (not written to notes).
+    pub id: String,
     pub title: String,
     pub url: String,
     /// YYYY-MM-DD
@@ -175,6 +254,90 @@ pub struct Video {
     pub saves: Option<u64>,
     pub reach: Option<u64>,
     pub avg_watch_s: Option<f64>,
+    /// Total watch time in minutes.
+    pub minutes: Option<f64>,
+    /// Average share of the video watched, in percent.
+    pub view_pct: Option<f64>,
+    /// Viewers who watched to the end, in percent.
+    pub full_pct: Option<f64>,
+    /// Views skipped in the first seconds, in percent (Instagram Reels).
+    pub skip_pct: Option<f64>,
+    pub new_followers: Option<u64>,
+    pub lost_followers: Option<u64>,
+    pub profile_visits: Option<u64>,
+    pub interactions: Option<u64>,
+    pub dislikes: Option<u64>,
+    pub playlist_adds: Option<u64>,
+    pub revenue: Option<f64>,
+}
+
+/// Which note a breakdown row goes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Table {
+    /// Who watches: age, gender, country, city, device, subscribed or not.
+    Audience,
+    /// Where views come from: traffic source, playback location, share target.
+    Traffic,
+}
+
+/// One slice of a breakdown, e.g. Audience / "Yaş" / "18-24" / 41 %.
+#[derive(Debug, Clone, Default)]
+pub struct Slice {
+    pub kind: String,
+    pub value: String,
+    /// Percent of the whole.
+    pub share: Option<f64>,
+    pub views: Option<u64>,
+    pub minutes: Option<f64>,
+    pub count: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Day {
+    /// YYYY-MM-DD
+    pub date: String,
+    pub views: Option<u64>,
+    pub minutes: Option<f64>,
+    pub new_followers: Option<u64>,
+    pub lost_followers: Option<u64>,
+    pub followers: Option<u64>,
+    pub profile_views: Option<u64>,
+    pub reach: Option<u64>,
+    pub likes: Option<u64>,
+    pub comments: Option<u64>,
+    pub shares: Option<u64>,
+    pub revenue: Option<f64>,
+}
+
+/// An audience retention curve: share of the starting audience still watching at
+/// 10 %, 20 % … 100 % of the video.
+#[derive(Debug, Clone, Default)]
+pub struct Retention {
+    pub title: String,
+    pub url: String,
+    pub date: String,
+    /// Eleven points: 0 %, 10 % … 100 %, as percent of views.
+    pub points: Vec<Option<f64>>,
+    /// 0–1: how this video holds viewers compared with similar-length videos.
+    pub relative: Option<f64>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Story {
+    pub url: String,
+    pub date: String,
+    pub kind: String,
+    pub views: Option<u64>,
+    pub reach: Option<u64>,
+    pub replies: Option<u64>,
+    pub shares: Option<u64>,
+    pub interactions: Option<u64>,
+    pub follows: Option<u64>,
+    pub profile_visits: Option<u64>,
+    pub tap_forward: Option<u64>,
+    pub tap_back: Option<u64>,
+    pub tap_exit: Option<u64>,
+    pub swipe_forward: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -182,8 +345,27 @@ pub struct Snapshot {
     pub platform: Platform,
     pub account: Account,
     pub videos: Vec<Video>,
+    pub breakdowns: Vec<(Table, Slice)>,
+    pub days: Vec<Day>,
+    pub retention: Vec<Retention>,
+    pub stories: Vec<Story>,
     /// Non-fatal problems (a metric the token can't read, …).
     pub notes: Vec<String>,
+}
+
+impl Snapshot {
+    pub fn new(platform: Platform, account: Account) -> Snapshot {
+        Snapshot {
+            platform,
+            account,
+            videos: Vec::new(),
+            breakdowns: Vec::new(),
+            days: Vec::new(),
+            retention: Vec::new(),
+            stories: Vec::new(),
+            notes: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -323,6 +505,13 @@ impl Social {
             if !self.cfg.configured(p) || !self.connected(p) {
                 continue;
             }
+            // The business API gives everything the public one does, and more.
+            if p == Platform::TikTok
+                && self.cfg.configured(Platform::TikTokBusiness)
+                && self.connected(Platform::TikTokBusiness)
+            {
+                continue;
+            }
             let started = now_stamp();
             let res = self.fetch(p);
             let mut st = self.status.lock().unwrap();
@@ -360,11 +549,17 @@ impl Social {
 
     fn fetch(&self, p: Platform) -> Result<Snapshot> {
         let token = self.fresh_token(p)?;
-        let max = self.cfg.max_items;
+        let o = self.cfg.options();
         match p {
-            Platform::YouTube => youtube::fetch(&self.http, &token.access, max),
-            Platform::Instagram => instagram::fetch(&self.http, &token.access, max),
-            Platform::TikTok => tiktok::fetch(&self.http, &token.access, max),
+            Platform::YouTube => youtube::fetch(&self.http, &token.access, &o),
+            Platform::Instagram => instagram::fetch(&self.http, &token.access, &o),
+            Platform::TikTok => tiktok::fetch(&self.http, &token.access, o.max),
+            Platform::TikTokBusiness => tiktok_business::fetch(
+                &self.http,
+                &token.access,
+                token.user.as_deref().unwrap_or(""),
+                &o,
+            ),
         }
     }
 
@@ -373,24 +568,24 @@ impl Social {
         let tok = self
             .tokens
             .get(p)
-            .ok_or_else(|| anyhow!("{} is not connected", p.label()))?;
+            .ok_or_else(|| anyhow!("{} is not connected", p.name()))?;
         let now = chrono::Utc::now().timestamp();
         let refreshed = match p {
-            Platform::YouTube | Platform::TikTok => {
+            Platform::YouTube | Platform::TikTok | Platform::TikTokBusiness => {
                 if tok.expires_at.is_some_and(|e| e - 300 > now) {
                     return Ok(tok);
                 }
                 let creds = self
                     .cfg
                     .creds(p)
-                    .ok_or_else(|| anyhow!("set the {} client id and secret", p.label()))?;
+                    .ok_or_else(|| anyhow!("set the {} client id and secret", p.name()))?;
                 let Some(rt) = tok.refresh.clone() else {
-                    bail!("{} token expired; connect again", p.label());
+                    bail!("{} token expired; connect again", p.name());
                 };
-                if p == Platform::YouTube {
-                    youtube::refresh(&self.http, creds, &rt)?
-                } else {
-                    tiktok::refresh(&self.http, creds, &rt)?
+                match p {
+                    Platform::YouTube => youtube::refresh(&self.http, creds, &rt)?,
+                    Platform::TikTok => tiktok::refresh(&self.http, creds, &rt)?,
+                    _ => tiktok_business::refresh(&self.http, creds, &rt)?,
                 }
             }
             Platform::Instagram => {
@@ -415,6 +610,9 @@ impl Social {
         if t.account.is_none() {
             t.account = tok.account.clone();
         }
+        if t.user.is_none() {
+            t.user = tok.user.clone();
+        }
         self.tokens.put(p, t.clone())?;
         Ok(t)
     }
@@ -426,7 +624,7 @@ impl Social {
         let creds = self.cfg.creds(p).ok_or_else(|| {
             anyhow!(
                 "{} app credentials are not set (see docs/tidecrab.md)",
-                p.label()
+                p.name()
             )
         })?;
         let base = self.cfg.public_url.as_deref().unwrap_or(base);
@@ -435,9 +633,16 @@ impl Social {
         getrandom::fill(&mut buf).map_err(|e| anyhow!("random: {e}"))?;
         let state = hex::encode(buf);
         let url = match p {
-            Platform::YouTube => youtube::authorize_url(creds, &redirect, &state),
+            Platform::YouTube => {
+                youtube::authorize_url(creds, &redirect, &state, self.cfg.youtube_revenue)
+            }
             Platform::Instagram => instagram::authorize_url(creds, &redirect, &state),
             Platform::TikTok => tiktok::authorize_url(creds, &redirect, &state),
+            Platform::TikTokBusiness => tiktok_business::authorize_url(
+                self.cfg.tiktok_business_auth.as_deref().unwrap_or(""),
+                &redirect,
+                &state,
+            )?,
         };
         let mut pend = self.pending.lock().unwrap();
         pend.retain(|x| x.at.elapsed() < STATE_TTL);
@@ -473,13 +678,16 @@ impl Social {
         let creds = self
             .cfg
             .creds(p)
-            .ok_or_else(|| anyhow!("{} app credentials are not set", p.label()))?;
+            .ok_or_else(|| anyhow!("{} app credentials are not set", p.name()))?;
         let tok = match p {
             Platform::YouTube => youtube::exchange(&self.http, creds, code, &pending.redirect)?,
             Platform::Instagram => instagram::exchange(&self.http, creds, code, &pending.redirect)?,
             Platform::TikTok => tiktok::exchange(&self.http, creds, code, &pending.redirect)?,
+            Platform::TikTokBusiness => {
+                tiktok_business::exchange(&self.http, creds, code, &pending.redirect)?
+            }
         };
-        let name = tok.account.clone().unwrap_or_else(|| p.label().into());
+        let name = tok.account.clone().unwrap_or_else(|| p.name().into());
         self.tokens.put(p, tok)?;
         self.status.lock().unwrap().remove(&p);
         self.trigger();
@@ -530,6 +738,11 @@ mod tests {
     fn platforms_parse() {
         assert_eq!(Platform::parse("YT"), Some(Platform::YouTube));
         assert_eq!(Platform::parse("tiktok"), Some(Platform::TikTok));
+        assert_eq!(
+            Platform::parse("tiktok-business"),
+            Some(Platform::TikTokBusiness)
+        );
+        assert_eq!(Platform::TikTokBusiness.label(), "TikTok");
         assert_eq!(Platform::parse("x"), None);
     }
 }

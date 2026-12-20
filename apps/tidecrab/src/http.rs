@@ -47,6 +47,32 @@ impl Http {
         read(req.call(), url)
     }
 
+    /// GET with extra headers (TikTok API for Business sends its token as `Access-Token`).
+    pub fn get_with(
+        &self,
+        url: &str,
+        query: &[(&str, &str)],
+        headers: &[(&str, &str)],
+    ) -> Result<Value> {
+        let mut req = self.agent.get(self.url(url));
+        for (k, v) in query {
+            req = req.query(*k, *v);
+        }
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        read(req.call(), url)
+    }
+
+    /// POST a JSON body without a bearer token.
+    pub fn post_json_plain(&self, url: &str, body: &Value) -> Result<Value> {
+        let req = self
+            .agent
+            .post(self.url(url))
+            .header("Accept", "application/json");
+        read(req.send_json(body), url)
+    }
+
     pub fn post_form(&self, url: &str, form: &[(&str, &str)]) -> Result<Value> {
         let req = self
             .agent
