@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""Tiny adb helpers: tap a node by its text or description, wait for text."""
+import re
+import subprocess
+import sys
+import time
+import xml.etree.ElementTree as ET
+
+
+def dump():
+    subprocess.run(["adb", "shell", "uiautomator", "dump", "/sdcard/ui.xml"], capture_output=True)
+    out = subprocess.run(["adb", "exec-out", "cat", "/sdcard/ui.xml"], capture_output=True).stdout
+    try:
+        return ET.fromstring(out)
+    except ET.ParseError:
+        return None
+
+
+def find(text, exact=False):
+    root = dump()
+    if root is None:
+        return None
+    for n in root.iter("node"):
+        for attr in ("text", "content-desc"):
+            v = n.get(attr) or ""
+            if (v == text) if exact else (text in v):
+                m = re.findall(r"\d+", n.get("bounds", ""))
+                if len(m) == 4:
+                    x1, y1, x2, y2 = map(int, m)
+                    return (x1 + x2) // 2, (y1 + y2) // 2
+    return None
+
+
+def main():
+    cmd, text = sys.argv[1], sys.argv[2]
+    tries = int(sys.argv[3]) if len(sys.argv) > 3 else 10
+    for _ in range(tries):
+        p = find(text, exact=cmd.endswith("exact"))
+        if p:
+            if cmd.startswith("tap"):
+                subprocess.run(["adb", "shell", "input", "tap", str(p[0]), str(p[1])])
+            print(f"{cmd} '{text}' at {p}")
+            return 0
+        time.sleep(1)
+    print(f"NOT FOUND: '{text}'")
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

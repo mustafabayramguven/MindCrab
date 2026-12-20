@@ -123,6 +123,71 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
+  # DayCrab on an emulator: real screens and widgets against a local MindCrab server
+  # with seeded data. Screenshots are uploaded as an artifact to look at.
+  daycrab-e2e:
+    needs: apk
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: e2e-server
+          workspaces: |
+            .
+            android/core
+      - uses: actions/download-artifact@v4
+        with:
+          name: daycrab-e2e-apk
+          path: e2e-apk
+      - name: Start a MindCrab server with seeded data
+        run: |
+          cargo build -p mindcrab
+          python3 android/daycrab/e2e/seed.py "$RUNNER_TEMP/vault"
+          MINDCRAB_VAULT="$RUNNER_TEMP/vault" MINDCRAB_TOKEN=e2e-token-0123456789 MINDCRAB_PORT=3436 \
+            nohup target/debug/mindcrab serve --no-seed > "$RUNNER_TEMP/server.log" 2>&1 &
+          for i in $(seq 1 30); do curl -sf -o /dev/null http://127.0.0.1:3436/ && break; sleep 1; done
+          tail -5 "$RUNNER_TEMP/server.log"
+      - name: Core against a real server (same calls the app and widgets make)
+        run: |
+          python3 android/daycrab/e2e/seed.py "$RUNNER_TEMP/vault2"
+          MINDCRAB_VAULT="$RUNNER_TEMP/vault2" MINDCRAB_TOKEN=e2e-token-0123456789 MINDCRAB_PORT=3437 \
+            nohup target/debug/mindcrab serve --no-seed > "$RUNNER_TEMP/server2.log" 2>&1 &
+          for i in $(seq 1 30); do curl -sf -o /dev/null http://127.0.0.1:3437/ && break; sleep 1; done
+          cd android/core
+          cargo run -q --example server_check -- http://127.0.0.1:3437 e2e-token-0123456789 "$RUNNER_TEMP/vault2"
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run on the emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          E2E_VAULT: ${{ runner.temp }}/vault
+          E2E_APK: e2e-apk/daycrab-debug.apk
+          E2E_OUT: e2e-out
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: false
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash android/daycrab/e2e/run.sh
+      - name: Server log
+        if: always()
+        run: tail -50 "$RUNNER_TEMP/server.log" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: daycrab-e2e-screens
+          path: e2e-out
+          retention-days: 7
+
   # Every green build pushed to main or the Android branch replaces the APK in the
   # "android-latest" pre-release, so there is always one fixed download link.
   prerelease:

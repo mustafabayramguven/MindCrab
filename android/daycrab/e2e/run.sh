@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# Emulator check for DayCrab: connects to a local MindCrab server with seeded data,
+# screenshots every screen and widget, ticks tasks from the widgets and checks the
+# vault on the server changed. Runs inside reactivecircus/android-emulator-runner.
+set -uo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+OUT="${E2E_OUT:-$PWD/e2e-out}"
+VAULT="${E2E_VAULT:?}"
+APK="${E2E_APK:?}"
+mkdir -p "$OUT"
+fails=0
+step() { echo "::group::$*"; }
+end() { echo "::endgroup::"; }
+shot() { sleep "${2:-1.5}"; adb exec-out screencap -p > "$OUT/$1.png"; echo "shot $1"; }
+ui() { python3 "$HERE/ui.py" "$@" || { echo "::warning::ui $* failed"; fails=$((fails+1)); }; }
+check() { if eval "$2"; then echo "OK: $1"; else echo "::error::FAILED: $1"; fails=$((fails+1)); fi; }
+
+step install
+adb shell settings put global window_animation_scale 1
+adb install -r -g "$APK"
+adb shell cmd appwidget grantbind --package app.daycrab --user 0 || true
+adb logcat -c
+end
+
+step setup
+adb shell am start -W -n app.daycrab/.e2e.E2eSetupActivity --es url http://10.0.2.2:3436 --es token e2e-token-0123456789
+ok=0
+for i in $(seq 1 40); do
+  if adb logcat -d -s DayCrabE2E | grep -q "E2E setup ok"; then ok=1; break; fi
+  if adb logcat -d -s DayCrabE2E | grep -q "E2E setup failed"; then break; fi
+  sleep 1
+done
+adb logcat -d -s DayCrabE2E | tail -5
+check "connects and syncs" "[ $ok = 1 ]"
+end
+
+step app
+adb shell am start -W -n app.daycrab/.ui.MainActivity
+shot 01-celebration 3
+ui tap Devam
+shot 02-today 2
+ui tap "Spor salonu"
+shot 03-today-after-tap 1.5
+ui tap "Takvim"
+shot 04-calendar 2
+ui tap "Alışkanlık"
+shot 05-habits 2
+ui tap "İstatistik"
+shot 06-stats 2
+ui tap "Ayarlar"
+shot 07-settings 1.5
+ui tap "Bugün"
+ui tap "Görev"
+sleep 1
+adb shell input text "saat%s10%sders%scalis%s#okul"
+shot 08-quickadd 1.5
+adb shell input keyevent 66
+shot 09-after-add 2
+end
+
+step widgets
+adb shell input keyevent 3
+adb shell am start -W -n app.daycrab/.e2e.WidgetHostActivity
+shot 10-widgets 4
+ui tap "Su faturası"
+shot 11-widget-flash 0.3
+shot 12-widget-after 2.5
+ui tap "+1"
+shot 13-habit-plus 1.5
+adb shell input swipe 500 1500 500 400
+shot 14-widgets-scrolled 1.5
+end
+
+step bigtask
+adb shell am start -W -n app.daycrab/.e2e.WidgetHostActivity --es only big
+shot 15-bigtask 4
+ui tap "Bulgular"
+shot 16-bigtask-tick 2.5
+end
+
+step server
+sleep 8   # flush runs 3 s after a change
+grep -rn "Su faturası\|Bulgular\|ders calis" "$VAULT" || true
+check "widget tick reached the server" "grep -q -- '- \[x\] Su faturası' '$VAULT/Journal/$(date +%F).md'"
+check "big task subtask tick reached the server" "grep -q -- '- \[x\] Bulgular' '$VAULT/Projects/Tez.md'"
+check "quick add reached the server" "grep -rq 'ders calis' '$VAULT/Journal'"
+check "habit +1 reached the server" "grep -q \"log $(date +%F) su +1\" '$VAULT/DayCrab/Habits.md'"
+end
+
+adb logcat -d | grep -E "DayCrab|AndroidRuntime|FATAL" | tail -200 > "$OUT/logcat.txt" || true
+check "no crash" "! grep -q 'FATAL EXCEPTION' '$OUT/logcat.txt'"
+echo "e2e failures: $fails"
+exit $fails

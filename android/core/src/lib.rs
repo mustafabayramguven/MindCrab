@@ -13,6 +13,7 @@ mod render;
 mod store;
 mod tasks;
 
+pub use day::{HabitOp, SmartList};
 pub use error::CoreError;
 
 use http::{Client, TreeResult};
