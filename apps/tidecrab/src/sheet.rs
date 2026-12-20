@@ -31,6 +31,9 @@ struct Spec {
     /// Rows of the platforms in this run are replaced, not merged (breakdowns,
     /// where a value that drops out of the top list must go).
     replace: bool,
+    /// Rows whose Tarih is older than this many days are dropped (notes that
+    /// only ever gain rows would otherwise grow without end).
+    keep_days: Option<i64>,
     sort: Option<(&'static str, bool)>,
     /// Markdown put under the table when the note is first created (charts).
     after: &'static str,
@@ -74,6 +77,7 @@ fn videos_spec() -> Spec {
         ],
         key: &["Link"],
         replace: false,
+        keep_days: None,
         sort: Some(("Tarih", true)),
         after: "\n```chart\ntype: bar\ntable: videolar\nx: Platform\ny: İzlenme\ntitle: Platformlara göre toplam izlenme\n```\n",
     }
@@ -108,6 +112,7 @@ fn accounts_spec() -> Spec {
         ],
         key: &["Platform"],
         replace: false,
+        keep_days: None,
         sort: None,
         after: "\n```chart\ntype: bar\ntable: hesaplar\nx: Platform\ny: Takipçi\ntitle: Takipçi\n```\n",
     }
@@ -131,6 +136,7 @@ fn history_spec() -> Spec {
         ],
         key: &["Tarih"],
         replace: false,
+        keep_days: None,
         sort: Some(("Tarih", false)),
         after: "\n```chart\ntype: line\ntable: gecmis\nx: Tarih\ny: YouTube abone, Instagram takipçi, TikTok takipçi\ntitle: Takipçi\n```\n\n```chart\ntype: line\ntable: gecmis\nx: Tarih\ny: YouTube izlenme, Instagram izlenme, TikTok izlenme\ntitle: İzlenme\n```\n",
     }
@@ -169,6 +175,7 @@ fn breakdown_spec(part: Part) -> Spec {
         ],
         key: &["Platform", "Tür", "Değer"],
         replace: true,
+        keep_days: None,
         sort: None,
         after,
     }
@@ -197,6 +204,7 @@ fn daily_spec() -> Spec {
         ],
         key: &["Tarih", "Platform"],
         replace: false,
+        keep_days: Some(400),
         sort: Some(("Tarih", true)),
         after: "",
     }
@@ -223,6 +231,7 @@ fn retention_spec() -> Spec {
         columns,
         key: &["Link"],
         replace: false,
+        keep_days: None,
         sort: Some(("Tarih", true)),
         after: "\n```chart\ntype: bar\ntable: tutma\nx: Başlık\ny: %50\ntitle: Videonun yarısında kalan izleyici (%)\n```\n",
     }
@@ -254,6 +263,7 @@ fn stories_spec() -> Spec {
         ],
         key: &["Link"],
         replace: false,
+        keep_days: Some(180),
         sort: Some(("Tarih", true)),
         after: "",
     }
@@ -276,6 +286,14 @@ fn f(v: Option<f64>) -> Option<Value> {
         .map(|x| json!((x * 10.0).round() / 10.0))
 }
 
+/// A YYYY-MM-DD date, or nothing: a date column refuses anything else, and one
+/// odd value from an API must not stop the whole note from being written.
+fn date(s: &str) -> Option<Value> {
+    chrono::NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d")
+        .ok()
+        .map(|d| json!(d.format("%Y-%m-%d").to_string()))
+}
+
 fn money(v: Option<f64>) -> Option<Value> {
     v.filter(|x| x.is_finite())
         .map(|x| json!((x * 100.0).round() / 100.0))
@@ -291,9 +309,7 @@ pub fn write(sink: &dyn Sink, dir: &str, snaps: &[Snapshot]) -> Result<()> {
             r.insert("Platform".into(), json!(s.platform.label()));
             r.insert("Başlık".into(), json!(v.title));
             r.insert("Tür".into(), json!(v.kind));
-            if !v.date.is_empty() {
-                r.insert("Tarih".into(), json!(v.date));
-            }
+            put(&mut r, "Tarih", date(&v.date));
             put(&mut r, "İzlenme", u(v.views));
             put(&mut r, "Beğeni", u(v.likes));
             put(&mut r, "Yorum", u(v.comments));
@@ -364,7 +380,6 @@ pub fn write(sink: &dyn Sink, dir: &str, snaps: &[Snapshot]) -> Result<()> {
         }
     }
 
-    let labels: Vec<&str> = snaps.iter().map(|s| s.platform.label()).collect();
     upsert(sink, dir, &videos_spec(), &video_rows, &[])?;
     upsert(sink, dir, &accounts_spec(), &account_rows, &[])?;
     upsert(sink, dir, &history_spec(), &[day], &[])?;
@@ -386,8 +401,11 @@ pub fn write(sink: &dyn Sink, dir: &str, snaps: &[Snapshot]) -> Result<()> {
                 put(&mut r, "İzlenme süresi (dk)", f(sl.minutes));
                 put(&mut r, "Sayı", u(sl.count));
                 rows.push(r);
-                if !replaced.contains(&s.platform.label()) {
-                    replaced.push(s.platform.label());
+                // Replace only what this run brought: a report that failed
+                // keeps the rows of the last run that had it.
+                let pair = (s.platform.label(), sl.kind.as_str());
+                if !replaced.contains(&pair) {
+                    replaced.push(pair);
                 }
             }
         }
@@ -398,7 +416,7 @@ pub fn write(sink: &dyn Sink, dir: &str, snaps: &[Snapshot]) -> Result<()> {
     for s in snaps {
         for d in &s.days {
             let mut r = Row::new();
-            r.insert("Tarih".into(), json!(d.date));
+            put(&mut r, "Tarih", date(&d.date));
             r.insert("Platform".into(), json!(s.platform.label()));
             put(&mut r, "İzlenme", u(d.views));
             put(&mut r, "İzlenme süresi (dk)", f(d.minutes));
@@ -422,9 +440,7 @@ pub fn write(sink: &dyn Sink, dir: &str, snaps: &[Snapshot]) -> Result<()> {
             let mut r = Row::new();
             r.insert("Platform".into(), json!(s.platform.label()));
             r.insert("Başlık".into(), json!(rt.title));
-            if !rt.date.is_empty() {
-                r.insert("Tarih".into(), json!(rt.date));
-            }
+            put(&mut r, "Tarih", date(&rt.date));
             for (c, p) in RETENTION_COLS.iter().zip(&rt.points) {
                 put(&mut r, c, f(*p));
             }
@@ -443,9 +459,7 @@ pub fn write(sink: &dyn Sink, dir: &str, snaps: &[Snapshot]) -> Result<()> {
     for s in snaps {
         for st in &s.stories {
             let mut r = Row::new();
-            if !st.date.is_empty() {
-                r.insert("Tarih".into(), json!(st.date));
-            }
+            put(&mut r, "Tarih", date(&st.date));
             r.insert("Tür".into(), json!(st.kind));
             put(&mut r, "İzlenme", u(st.views));
             put(&mut r, "Erişim", u(st.reach));
@@ -463,12 +477,16 @@ pub fn write(sink: &dyn Sink, dir: &str, snaps: &[Snapshot]) -> Result<()> {
         }
     }
     upsert(sink, dir, &stories_spec(), &story_rows, &[])?;
-    let _ = labels;
     Ok(())
 }
 
 /// The note's content with `rows` merged into the spec's table (created when missing).
-fn merge(content: Option<&str>, spec: &Spec, rows: &[Row], replace: &[&str]) -> Result<String> {
+fn merge(
+    content: Option<&str>,
+    spec: &Spec,
+    rows: &[Row],
+    replace: &[(&str, &str)],
+) -> Result<String> {
     let fresh = || -> Result<Table> {
         Table::new(
             Some(spec.id),
@@ -477,19 +495,16 @@ fn merge(content: Option<&str>, spec: &Spec, rows: &[Row], replace: &[&str]) -> 
         )
         .map_err(|e| anyhow!(e))
     };
-    let (mut content, created) = match content {
-        Some(c) => (c.to_string(), false),
+    let mut content = match content {
+        Some(c) => c.to_string(),
         None => {
             let t = fresh()?;
-            (
-                format!(
-                    "# {}\n\n{}\n\n{}\n{}",
-                    spec.title,
-                    spec.intro,
-                    t.to_markdown(),
-                    spec.after
-                ),
-                true,
+            format!(
+                "# {}\n\n{}\n\n{}\n{}",
+                spec.title,
+                spec.intro,
+                t.to_markdown(),
+                spec.after
             )
         }
     };
@@ -505,7 +520,6 @@ fn merge(content: Option<&str>, spec: &Spec, rows: &[Row], replace: &[&str]) -> 
         content.push('\n');
         all = tables::find(&content);
     }
-    let _ = created;
     let mut t = tables::pick(&all, Some(spec.id))
         .map_err(|e| anyhow!(e))?
         .clone();
@@ -520,9 +534,12 @@ fn merge(content: Option<&str>, spec: &Spec, rows: &[Row], replace: &[&str]) -> 
     if spec.replace
         && !replace.is_empty()
         && let Some(pi) = t.header.iter().position(|h| h == "Platform")
+        && let Some(ki) = t.header.iter().position(|h| h == "Tür")
     {
-        t.rows
-            .retain(|r| !replace.contains(&r.get(pi).map(|c| c.trim()).unwrap_or("")));
+        t.rows.retain(|r| {
+            let cell = |i: usize| r.get(i).map(|c| c.trim()).unwrap_or("");
+            !replace.contains(&(cell(pi), cell(ki)))
+        });
     }
     let key_i: Vec<usize> = spec
         .key
@@ -580,6 +597,16 @@ fn merge(content: Option<&str>, spec: &Spec, rows: &[Row], replace: &[&str]) -> 
         }
         .map_err(|e| anyhow!("{}: {e}", spec.file))?;
     }
+    if let Some(days) = spec.keep_days
+        && let Some(di) = t.header.iter().position(|h| h == "Tarih")
+    {
+        let cutoff = chrono::Local::now().date_naive() - chrono::Duration::days(days);
+        t.rows.retain(|r| {
+            r.get(di)
+                .and_then(|c| chrono::NaiveDate::parse_from_str(c.trim(), "%Y-%m-%d").ok())
+                .is_none_or(|d| d >= cutoff)
+        });
+    }
     if let Some((by, desc)) = spec.sort {
         t.apply(&json!({"op": "sort", "by": by, "desc": desc}))
             .map_err(|e| anyhow!(e))?;
@@ -587,7 +614,13 @@ fn merge(content: Option<&str>, spec: &Spec, rows: &[Row], replace: &[&str]) -> 
     Ok(tables::splice(&content, t.start, t.end, &t.to_markdown()))
 }
 
-fn upsert(sink: &dyn Sink, dir: &str, spec: &Spec, rows: &[Row], replace: &[&str]) -> Result<()> {
+fn upsert(
+    sink: &dyn Sink,
+    dir: &str,
+    spec: &Spec,
+    rows: &[Row],
+    replace: &[(&str, &str)],
+) -> Result<()> {
     if rows.is_empty() {
         return Ok(());
     }
@@ -728,5 +761,77 @@ mod tests {
         assert_eq!(t.rows[0][1], "120");
         let acc = sink.read("Sosyal/Hesaplar.md").unwrap().unwrap().0;
         assert!(acc.contains("shabyous"));
+    }
+
+    #[test]
+    fn odd_dates_are_left_out_not_fatal() {
+        assert_eq!(date("2026-12-19"), Some(json!("2026-12-19")));
+        assert_eq!(date("20261219"), None);
+        assert_eq!(date(""), None);
+        let mut r = Row::new();
+        r.insert("Tarih".into(), json!("2026-12-19"));
+        r.insert("Platform".into(), json!("TikTok"));
+        let mut bad = Row::new();
+        put(&mut bad, "Tarih", date("19.12.2026"));
+        bad.insert("Platform".into(), json!("TikTok"));
+        let out = merge(None, &daily_spec(), &[r, bad], &[]).unwrap();
+        let t = tables::pick(&tables::find(&out), Some("gunluk"))
+            .unwrap()
+            .clone();
+        assert_eq!(t.rows.len(), 1);
+    }
+
+    #[test]
+    fn breakdowns_replace_only_the_kinds_fetched() {
+        let spec = breakdown_spec(Part::Audience);
+        let row = |p: &str, k: &str, v: &str| {
+            let mut r = Row::new();
+            r.insert("Platform".into(), json!(p));
+            r.insert("Tür".into(), json!(k));
+            r.insert("Değer".into(), json!(v));
+            r
+        };
+        let first = merge(
+            None,
+            &spec,
+            &[row("YouTube", "Ülke", "TR"), row("YouTube", "Cihaz", "TV")],
+            &[("YouTube", "Ülke"), ("YouTube", "Cihaz")],
+        )
+        .unwrap();
+        // This run only had devices: countries stay, the old device goes.
+        let second = merge(
+            Some(&first),
+            &spec,
+            &[row("YouTube", "Cihaz", "Telefon")],
+            &[("YouTube", "Cihaz")],
+        )
+        .unwrap();
+        let t = tables::pick(&tables::find(&second), Some("kitle"))
+            .unwrap()
+            .clone();
+        let vals: Vec<&str> = t.rows.iter().map(|r| r[2].as_str()).collect();
+        assert_eq!(vals.len(), 2);
+        assert!(vals.contains(&"TR") && vals.contains(&"Telefon"));
+    }
+
+    #[test]
+    fn old_story_rows_are_dropped() {
+        let mut old = Row::new();
+        old.insert("Tarih".into(), json!("2020-01-01"));
+        old.insert(
+            "Link".into(),
+            json!("https://www.instagram.com/stories/a/1/"),
+        );
+        let mut new = Row::new();
+        put(&mut new, "Tarih", date(&super::super::today()));
+        new.insert(
+            "Link".into(),
+            json!("https://www.instagram.com/stories/a/2/"),
+        );
+        let out = merge(None, &stories_spec(), &[old, new], &[]).unwrap();
+        let t = tables::pick(&tables::find(&out), Some("hikayeler"))
+            .unwrap()
+            .clone();
+        assert_eq!(t.rows.len(), 1);
     }
 }

@@ -286,43 +286,55 @@ fn per_video(
 ) -> Result<()> {
     let today = super::today();
     let with_revenue = format!("{VIDEO_METRICS},estimatedRevenue");
-    let mut metrics = if o.revenue {
-        with_revenue.as_str()
-    } else {
-        VIDEO_METRICS
-    };
     let index: HashMap<String, usize> = videos
         .iter()
         .enumerate()
         .map(|(i, v)| (v.id.clone(), i))
         .collect();
     let mut seen_kind = vec![false; videos.len()];
-    let mut start = 1usize;
-    while start <= videos.len().max(1) {
-        let si = start.to_string();
-        let mut q = vec![
+    // Ask for our videos by id (newest first, as listed), so a channel with
+    // more videos than `max` still gets numbers for its newest ones.
+    let ids: Vec<String> = videos.iter().map(|v| v.id.clone()).collect();
+    let both = "video,creatorContentType";
+    let attempts: Vec<(&str, &str)> = if o.revenue {
+        vec![
+            (both, with_revenue.as_str()),
+            (both, VIDEO_METRICS),
+            ("video", with_revenue.as_str()),
+            ("video", VIDEO_METRICS),
+        ]
+    } else {
+        vec![(both, VIDEO_METRICS), ("video", VIDEO_METRICS)]
+    };
+    let mut attempt = 0;
+    let (mut dims, mut metrics) = attempts[0];
+    let mut last_err: Option<anyhow::Error> = None;
+    let mut chunks = ids.chunks(100);
+    let mut chunk = chunks.next();
+    while let Some(c) = chunk {
+        let filter = format!("video=={}", c.join(","));
+        let q = vec![
             ("startDate", "2005-04-23"),
             ("endDate", today.as_str()),
             ("metrics", metrics),
-            ("dimensions", "video,creatorContentType"),
+            ("dimensions", dims),
+            ("filters", filter.as_str()),
             ("sort", "-views"),
             ("maxResults", "200"),
         ];
-        if start > 1 {
-            q.push(("startIndex", si.as_str()));
-        }
         let rows = match report(h, token, &q) {
             Ok(r) => r,
-            Err(e) if metrics != VIDEO_METRICS => {
-                notes.push(format!(
-                    "revenue skipped (is the channel monetized?): {e:#}"
-                ));
-                metrics = VIDEO_METRICS;
+            // A channel without revenue access refuses the revenue metric, and
+            // not every channel's report takes the content-type split: step
+            // through the combinations, keeping as much as works.
+            Err(e) if attempt + 1 < attempts.len() => {
+                last_err = Some(e);
+                attempt += 1;
+                (dims, metrics) = attempts[attempt];
                 continue;
             }
             Err(e) => return Err(e),
         };
-        let n = rows.len();
         for r in rows {
             let Some(&i) = r
                 .get("video")
@@ -359,10 +371,15 @@ fn per_video(
                 seen_kind[i] = true;
             }
         }
-        if n < 200 {
-            break;
-        }
-        start += 200;
+        chunk = chunks.next();
+    }
+    if o.revenue
+        && metrics == VIDEO_METRICS
+        && let Some(e) = last_err
+    {
+        notes.push(format!(
+            "revenue skipped (is the channel monetized?): {e:#}"
+        ));
     }
     Ok(())
 }
@@ -391,9 +408,11 @@ fn recent(h: &Http, token: &str, o: &Options, snap: &mut Snapshot) -> Result<()>
         ) {
             Ok(r) => break r,
             Err(e) if metrics != base => {
-                snap.notes.push(format!(
-                    "revenue skipped (is the channel monetized?): {e:#}"
-                ));
+                if !snap.notes.iter().any(|n| n.starts_with("revenue skipped")) {
+                    snap.notes.push(format!(
+                        "revenue skipped (is the channel monetized?): {e:#}"
+                    ));
+                }
                 metrics = base;
             }
             Err(e) => return Err(e),
@@ -440,8 +459,33 @@ fn label(map: &[(&str, &str)], raw: &str) -> String {
     map.iter()
         .find(|(k, _)| *k == raw)
         .map(|(_, v)| v.to_string())
-        .unwrap_or_else(|| raw.replace('_', " ").to_lowercase())
+        .unwrap_or_else(|| {
+            let t = raw.replace('_', " ").to_lowercase();
+            let mut c = t.chars();
+            c.next()
+                .map(|f| f.to_uppercase().chain(c).collect())
+                .unwrap_or_default()
+        })
 }
+
+const OS: &[(&str, &str)] = &[
+    ("ANDROID", "Android"),
+    ("IOS", "iOS"),
+    ("WINDOWS", "Windows"),
+    ("MACINTOSH", "macOS"),
+    ("LINUX", "Linux"),
+];
+
+const SHARING: &[(&str, &str)] = &[
+    ("WHATS_APP", "WhatsApp"),
+    ("COPY_PASTE", "Bağlantı kopyalama"),
+    ("TWITTER", "X (Twitter)"),
+    ("FACEBOOK", "Facebook"),
+    ("FACEBOOK_MESSENGER", "Messenger"),
+    ("REDDIT", "Reddit"),
+    ("TELEGRAM", "Telegram"),
+    ("EMAIL", "E-posta"),
+];
 
 const TRAFFIC: &[(&str, &str)] = &[
     ("SHORTS", "Shorts akışı"),
@@ -539,7 +583,7 @@ const PARTS: [Part; 7] = [
         extra: &[("metrics", "shares"), ("sort", "-shares")],
         table: Table::Traffic,
         kind: "Paylaşıldığı yer",
-        names: Some(&[]),
+        names: Some(SHARING),
     },
     Part {
         dim: "country",
@@ -560,7 +604,7 @@ const PARTS: [Part; 7] = [
         extra: &[],
         table: Table::Audience,
         kind: "İşletim sistemi",
-        names: Some(&[]),
+        names: Some(OS),
     },
     Part {
         dim: "subscribedStatus",
@@ -718,12 +762,16 @@ fn retention(h: &Http, token: &str, v: &Video) -> Result<Retention> {
 fn analytics(h: &Http, token: &str, o: &Options, snap: &mut Snapshot) {
     let mut notes = Vec::new();
     if let Err(e) = per_video(h, token, &mut snap.videos, o, &mut notes) {
+        let denied = super::denied(&e);
         notes.push(format!("video analytics skipped: {e:#}"));
         snap.notes.append(&mut notes);
         // Without the analytics scope nothing below works either.
-        return;
+        if denied {
+            return;
+        }
+    } else {
+        snap.notes.append(&mut notes);
     }
-    snap.notes.append(&mut notes);
     if let Err(e) = recent(h, token, o, snap) {
         snap.notes.push(format!("daily analytics skipped: {e:#}"));
     }
@@ -769,7 +817,8 @@ mod tests {
         assert_eq!(age("age18-24"), "18-24");
         assert_eq!(age("age65-"), "65+");
         assert_eq!(label(TRAFFIC, "SHORTS"), "Shorts akışı");
-        assert_eq!(label(&[], "WHATS_APP"), "whats app");
+        assert_eq!(label(SHARING, "WHATS_APP"), "WhatsApp");
+        assert_eq!(label(&[], "NO_LINK_OTHER"), "No link other");
         assert_eq!(kind_name("SHORTS"), Some("Short"));
     }
 

@@ -141,10 +141,10 @@ pub fn api_error(v: &Value) -> Option<String> {
 }
 
 /// Drops anything that looks like a token from error text (it reaches logs and the UI).
-fn scrub(s: &str) -> String {
+pub fn scrub(s: &str) -> String {
     s.split_whitespace()
         .map(|w| {
-            let long_secret = w.len() > 60
+            let long_secret = w.len() > 32
                 && w.chars()
                     .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
             if w.contains("token=") || long_secret {

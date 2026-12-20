@@ -13,6 +13,12 @@ mod instagram;
 mod sheet;
 mod tiktok;
 mod tiktok_business;
+
+/// The platform refused the token or scope (no point asking for more).
+fn denied(e: &anyhow::Error) -> bool {
+    let s = format!("{e:#}");
+    s.contains("HTTP 401") || s.contains("HTTP 403")
+}
 mod tokens;
 mod youtube;
 
@@ -501,15 +507,21 @@ impl Social {
     pub fn run_all(&self) {
         let _g = self.running.lock().unwrap();
         let mut snaps = Vec::new();
-        for p in Platform::ALL {
+        // Business before the public TikTok API: when it works it gives
+        // everything the public one does, and more; when it fails, the public
+        // one still runs.
+        let order = [
+            Platform::YouTube,
+            Platform::Instagram,
+            Platform::TikTokBusiness,
+            Platform::TikTok,
+        ];
+        let mut business_ok = false;
+        for p in order {
             if !self.cfg.configured(p) || !self.connected(p) {
                 continue;
             }
-            // The business API gives everything the public one does, and more.
-            if p == Platform::TikTok
-                && self.cfg.configured(Platform::TikTokBusiness)
-                && self.connected(Platform::TikTokBusiness)
-            {
+            if p == Platform::TikTok && business_ok {
                 continue;
             }
             let started = now_stamp();
@@ -519,6 +531,7 @@ impl Social {
             s.last_run = Some(started.clone());
             match res {
                 Ok(snap) => {
+                    business_ok |= p == Platform::TikTokBusiness;
                     s.last_ok = Some(started);
                     s.error = None;
                     s.warnings = snap.notes.clone();

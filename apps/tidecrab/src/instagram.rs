@@ -150,8 +150,16 @@ pub fn fetch(h: &Http, token: &str, o: &Options) -> Result<Snapshot> {
         None,
     )?;
     loop {
-        if let Some(a) = v["data"].as_array() {
-            media.extend(a.iter().cloned());
+        // Take the page instead of copying it, and keep only the short title
+        // of each caption (captions run to 2,200 characters).
+        if let Some(Value::Array(a)) = v.get_mut("data").map(Value::take) {
+            for mut m in a {
+                if let Some(c) = m["caption"].as_str() {
+                    let t = super::clean_title(c);
+                    m["caption"] = Value::String(t);
+                }
+                media.push(m);
+            }
         }
         if media.len() >= max {
             break;
@@ -180,6 +188,9 @@ pub fn fetch(h: &Http, token: &str, o: &Options) -> Result<Snapshot> {
 
     let mut videos = Vec::with_capacity(media.len());
     let mut failed = 0;
+    // Post kinds whose full metric set was refused once: ask the safe set
+    // straight away for the rest of the run (half the calls).
+    let mut safe_only: Vec<(String, String)> = Vec::new();
     let (mut views_sum, mut likes_sum, mut any_views) = (0u64, 0u64, false);
     for m in &media {
         let id = m["id"].as_str().unwrap_or("");
@@ -187,7 +198,11 @@ pub fn fetch(h: &Http, token: &str, o: &Options) -> Result<Snapshot> {
         let mtype = m["media_type"].as_str().unwrap_or("");
         let mut vid = Video {
             id: id.to_string(),
-            title: super::clean_title(m["caption"].as_str().unwrap_or("")),
+            // Already shortened while paging.
+            title: m["caption"]
+                .as_str()
+                .map(String::from)
+                .unwrap_or_else(|| super::clean_title("")),
             url: m["permalink"].as_str().unwrap_or("").to_string(),
             date: m["timestamp"]
                 .as_str()
@@ -208,7 +223,19 @@ pub fn fetch(h: &Http, token: &str, o: &Options) -> Result<Snapshot> {
                     None,
                 )
             };
-            match get(full).or_else(|_| get(safe)) {
+            let pair = (product.to_string(), mtype.to_string());
+            let res = if safe_only.contains(&pair) {
+                get(safe)
+            } else {
+                get(full).or_else(|_| {
+                    let r = get(safe);
+                    if r.is_ok() {
+                        safe_only.push(pair);
+                    }
+                    r
+                })
+            };
+            match res {
                 Ok(ins) => apply_insights(&mut vid, &ins),
                 Err(_) => failed += 1,
             }
@@ -348,7 +375,7 @@ impl Ctx<'_> {
                 "views" => r.views = num(v),
                 "follows_and_unfollows" => {
                     for (k, n) in breakdown(m) {
-                        match k.as_str() {
+                        match k.to_ascii_uppercase().as_str() {
                             "FOLLOWER" => r.new_followers = Some(n),
                             "NON_FOLLOWER" => r.lost_followers = Some(n),
                             _ => {}
@@ -361,7 +388,7 @@ impl Ctx<'_> {
         Ok(())
     }
 
-    /// Daily reach and follower count (time series) for the last 28 days.
+    /// Daily reach and new followers (time series) for the last 28 days.
     fn days(&self, snap: &mut Snapshot) -> Result<()> {
         let (since, until) = Self::window();
         let mut by_day: Vec<Day> = Vec::new();
@@ -381,15 +408,16 @@ impl Ctx<'_> {
                 }
             };
             for p in v["data"][0]["values"].as_array().into_iter().flatten() {
-                let date: String = p["end_time"]
+                // `end_time` is the end of the day measured: the day before.
+                let Some(date) = p["end_time"]
                     .as_str()
-                    .unwrap_or("")
-                    .chars()
-                    .take(10)
-                    .collect();
-                if date.is_empty() {
+                    .and_then(|t| t.get(..10))
+                    .and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+                    .and_then(|d| d.pred_opt())
+                    .map(|d| d.format("%Y-%m-%d").to_string())
+                else {
                     continue;
-                }
+                };
                 let i = match by_day.iter().position(|d| d.date == date) {
                     Some(i) => i,
                     None => {
@@ -403,7 +431,8 @@ impl Ctx<'_> {
                 if metric == "reach" {
                     by_day[i].reach = num(&p["value"]);
                 } else {
-                    by_day[i].followers = num(&p["value"]);
+                    // `follower_count` is followers gained that day, not the total.
+                    by_day[i].new_followers = num(&p["value"]);
                 }
             }
         }
@@ -541,7 +570,7 @@ impl Ctx<'_> {
                 ("breakdown", "story_navigation_action_type"),
             ]) {
                 for (k, n) in breakdown(&nav["data"][0]) {
-                    match k.as_str() {
+                    match k.to_ascii_uppercase().as_str() {
                         "TAP_FORWARD" => st.tap_forward = Some(n),
                         "TAP_BACK" => st.tap_back = Some(n),
                         "TAP_EXIT" => st.tap_exit = Some(n),

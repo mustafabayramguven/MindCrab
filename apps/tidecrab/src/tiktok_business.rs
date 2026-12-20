@@ -19,7 +19,8 @@ const API: &str = "https://business-api.tiktok.com/open_api/v1.3";
 
 /// The portal's authorization URL with our redirect and state put in.
 pub fn authorize_url(portal: &str, redirect: &str, state: &str) -> Result<String> {
-    let portal = portal.trim();
+    // A #fragment would swallow what we append.
+    let portal = portal.trim().split('#').next().unwrap_or("");
     if !portal.starts_with("https://") {
         bail!(
             "TIDECRAB_TTB_AUTH_URL must be the https authorization URL from the TikTok for Business portal"
@@ -47,7 +48,7 @@ fn ok(v: Value) -> Result<Value> {
         _ => bail!(
             "TikTok Business: {} {}",
             v["code"],
-            v["message"].as_str().unwrap_or("unknown error")
+            super::http::scrub(v["message"].as_str().unwrap_or("unknown error"))
         ),
     }
 }
@@ -81,7 +82,13 @@ pub fn exchange(h: &Http, c: &Creds, code: &str, redirect: &str) -> Result<Token
     if t.user.is_none() {
         bail!("TikTok Business gave no account id (open_id)");
     }
-    if let Ok(a) = account(h, &t.access, t.user.as_deref().unwrap_or(""), false) {
+    if let Ok(a) = account(
+        h,
+        &t.access,
+        t.user.as_deref().unwrap_or(""),
+        false,
+        &mut Vec::new(),
+    ) {
         t.account = a["username"]
             .as_str()
             .filter(|s| !s.is_empty())
@@ -146,7 +153,7 @@ const ACCOUNT_FULL: &[&str] = &[
 ];
 
 /// `business/get`: profile, daily metrics for the last 28 days and audience.
-fn account(h: &Http, token: &str, id: &str, full: bool) -> Result<Value> {
+fn account(h: &Http, token: &str, id: &str, full: bool, notes: &mut Vec<String>) -> Result<Value> {
     let (from, to) = (days_ago(28), days_ago(1));
     let q = |f: &[&str]| {
         get(
@@ -161,12 +168,20 @@ fn account(h: &Http, token: &str, id: &str, full: bool) -> Result<Value> {
             ],
         )
     };
-    let v = if full {
-        q(ACCOUNT_FULL).or_else(|_| q(ACCOUNT_BASIC))?
+    let mut v = if full {
+        match q(ACCOUNT_FULL) {
+            Ok(v) => v,
+            Err(e) => {
+                notes.push(format!(
+                    "account audience and daily followers skipped (is user.insights granted?): {e:#}"
+                ));
+                q(ACCOUNT_BASIC)?
+            }
+        }
     } else {
         q(ACCOUNT_BASIC)?
     };
-    Ok(v["data"].clone())
+    Ok(v["data"].take())
 }
 
 fn days_ago(n: i64) -> String {
@@ -185,6 +200,26 @@ const VIDEO_BASIC: &[&str] = &[
     "likes",
     "comments",
     "shares",
+];
+/// The insight fields TikTok documents most plainly: asked for when the full
+/// list is refused, so one unknown field name doesn't cost every insight.
+const VIDEO_MID: &[&str] = &[
+    "item_id",
+    "create_time",
+    "share_url",
+    "caption",
+    "video_duration",
+    "video_views",
+    "likes",
+    "comments",
+    "shares",
+    "reach",
+    "total_time_watched",
+    "average_time_watched",
+    "full_video_watched_rate",
+    "impression_sources",
+    "audience_countries",
+    "video_view_retention",
 ];
 const VIDEO_FULL: &[&str] = &[
     "item_id",
@@ -306,14 +341,16 @@ pub fn fetch(h: &Http, token: &str, id: &str, o: &Options) -> Result<Snapshot> {
         bail!("TikTok Business account id is missing; connect again");
     }
     let mut notes = Vec::new();
-    let a = account(h, token, id, true)?;
+    let mut a = account(h, token, id, true, &mut notes)?;
     let username = a["username"].as_str().unwrap_or("").to_string();
     // Daily rows: `metrics` (documented) or `daily` (older shape).
-    let daily: Vec<Value> = a["metrics"]
-        .as_array()
-        .or(a["daily"].as_array())
-        .cloned()
-        .unwrap_or_default();
+    let daily: Vec<Value> = match a["metrics"].take() {
+        Value::Array(d) => d,
+        _ => match a["daily"].take() {
+            Value::Array(d) => d,
+            _ => Vec::new(),
+        },
+    };
     let pick = |k: &str| {
         // A top-level value, else the newest daily one.
         num(&a[k]).or_else(|| daily.iter().rev().find_map(|d| num(&d[k])))
@@ -340,7 +377,6 @@ pub fn fetch(h: &Http, token: &str, id: &str, o: &Options) -> Result<Snapshot> {
     account.recent.profile_views = sum("profile_views");
     account.recent.new_followers = sum("daily_new_followers");
     account.recent.lost_followers = sum("daily_lost_followers");
-    account.recent.reach = sum("unique_video_views");
     let mut snap_days = Vec::new();
     for d in &daily {
         let date: String = d["date"].as_str().unwrap_or("").chars().take(10).collect();
@@ -360,6 +396,10 @@ pub fn fetch(h: &Http, token: &str, id: &str, o: &Options) -> Result<Snapshot> {
             shares: num(&d["shares"]),
             ..Default::default()
         });
+    }
+
+    if !daily.is_empty() && snap_days.is_empty() {
+        notes.push("TikTok gave daily numbers without dates; daily rows skipped".into());
     }
 
     // Account audience (newest day that has it).
@@ -403,9 +443,17 @@ pub fn fetch(h: &Http, token: &str, id: &str, o: &Options) -> Result<Snapshot> {
     let mut video_audience: HashMap<(String, String), f64> = HashMap::new();
     let mut source_views = 0f64;
     let mut cursor: Option<String> = None;
-    let mut full = true;
+    let tiers = [VIDEO_FULL, VIDEO_MID, VIDEO_BASIC];
+    let mut tier = 0;
+    let mut pages = 0;
     loop {
-        let list = fields(if full { VIDEO_FULL } else { VIDEO_BASIC });
+        pages += 1;
+        // 20 a page: 60 pages cover the 1000-item maximum; more means a loop.
+        if pages > 60 {
+            notes.push("video list stopped after 60 pages".into());
+            break;
+        }
+        let list = fields(tiers[tier]);
         let mut q = vec![
             ("business_id", id),
             ("fields", list.as_str()),
@@ -416,11 +464,14 @@ pub fn fetch(h: &Http, token: &str, id: &str, o: &Options) -> Result<Snapshot> {
         }
         let v = match get(h, token, "/business/video/list/", &q) {
             Ok(v) => v,
-            Err(e) if full && videos.is_empty() => {
-                notes.push(format!(
-                    "video insights skipped (is video.insights granted?): {e:#}"
-                ));
-                full = false;
+            Err(e) if tier < 2 && videos.is_empty() => {
+                tier += 1;
+                if tier == 2 {
+                    notes.push(format!(
+                        "video insights skipped (is video.insights granted?): {e:#}"
+                    ));
+                }
+                pages -= 1;
                 continue;
             }
             Err(e) => return Err(e),
@@ -442,10 +493,13 @@ pub fn fetch(h: &Http, token: &str, id: &str, o: &Options) -> Result<Snapshot> {
                         .to_string()
                 })
                 .unwrap_or_default();
-            let url = it["share_url"]
-                .as_str()
-                .map(String::from)
-                .unwrap_or_else(|| format!("https://www.tiktok.com/@{username}/video/{item}"));
+            // The same link the public API module writes, so switching APIs
+            // updates rows instead of adding a second one per video.
+            let url = if username.is_empty() || item.is_empty() {
+                it["share_url"].as_str().unwrap_or("").to_string()
+            } else {
+                format!("https://www.tiktok.com/@{username}/video/{item}")
+            };
             let duration = float(&it["video_duration"]);
             let views = num(&it["video_views"]);
             let vid = Video {
@@ -570,7 +624,8 @@ fn gender_name(s: &str) -> String {
     match s.to_ascii_lowercase().as_str() {
         "female" | "f" => "Kadın".into(),
         "male" | "m" => "Erkek".into(),
-        "other" | "others" | "unknown" => "Diğer".into(),
+        "other" | "others" => "Diğer".into(),
+        "unknown" => "Bilinmiyor".into(),
         _ => s.to_string(),
     }
 }
