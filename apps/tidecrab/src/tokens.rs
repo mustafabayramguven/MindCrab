@@ -20,6 +20,9 @@ pub struct Token {
     /// Display name of the connected account.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// The platform's id for the account when calls need it (TikTok business_id).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
 }
 
 impl Token {
@@ -31,6 +34,7 @@ impl Token {
             expires_at: expires_in.map(|s| now + s),
             obtained_at: now,
             account: None,
+            user: None,
         }
     }
 

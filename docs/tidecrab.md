@@ -7,9 +7,16 @@ anahtarıyla yazar.
 
 | Not | İçinde ne var |
 | --- | --- |
-| `Sosyal/Videolar.md` | Her video/gönderi bir satır: platform, başlık, tür (Short, Video, Reel, TikTok…), tarih, izlenme, beğeni, yorum, paylaşım, kaydetme, erişim, ortalama izlenme süresi, süre, link |
-| `Sosyal/Hesaplar.md` | Hesap başına son durum: takipçi, toplam izlenme/beğeni, içerik sayısı, grafik |
-| `Sosyal/Geçmiş.md` | Günde bir satır: takipçi ve izlenmenin zamanla değişimi, grafik |
+| `Sosyal/Videolar.md` | Her video/gönderi bir satır: platform, başlık, tür (Short, Video, Reel, TikTok…), tarih, izlenme, beğeni, yorum, paylaşım, kaydetme, erişim, ortalama izleme, süre, toplam izlenme süresi, izlenme yüzdesi, sonuna kadar izleyen ve atlayan yüzdesi, yeni/kaybedilen takipçi, profil ziyareti, etkileşim, beğenmeme, listeye ekleme, gelir, link |
+| `Sosyal/Hesaplar.md` | Hesap başına son durum (takipçi, toplam izlenme/beğeni, içerik sayısı) ve son 28 günün toplamları (izlenme, izlenme süresi, yeni/kaybedilen takipçi, profil ziyareti, erişim, etkileşim, site tıklaması, gelir), grafik |
+| `Sosyal/Geçmiş.md` | TideCrab'in her gün kaydettiği anlık durum: takipçi ve izlenmenin zamanla değişimi, grafik |
+| `Sosyal/Günlük.md` | Platformun kendi günlük raporu (son 28 gün, 400 gün saklanır): izlenme, izlenme süresi, takipçi, yeni/kaybedilen, profil ziyareti, erişim, beğeni, yorum, paylaşım, gelir |
+| `Sosyal/Kitle.md` | Kitle dağılımı: ülke, şehir, yaş/cinsiyet, cihaz, işletim sistemi, abone olan/olmayan |
+| `Sosyal/Trafik.md` | İzleyiciler nereden geldi: trafik kaynağı, oynatma yeri, paylaşıldığı yer |
+| `Sosyal/İzleyici tutma.md` | En yeni videoların izleyici tutma eğrisi: videonun %10, %20 … %100'ünde kalan izleyici, benzer videolara göre durum (YouTube) |
+| `Sosyal/Hikayeler.md` | Instagram hikayeleri: izlenme, erişim, yanıt, paylaşım, ileri/geri dokunma, çıkış (180 gün saklanır) |
+
+Her platform her sütunu vermez; vermediği hücre boş kalır.
 
 Tablolara kendi sütunlarını ekleyebilirsin (ör. "Fikir", "Seri"); TideCrab yalnızca kendi
 sütunlarını günceller. Sen aynı anda notu düzenliyorsan TideCrab bunu fark eder (not
@@ -68,6 +75,14 @@ TIDECRAB_IG_APP_SECRET=...
 
 TIDECRAB_TIKTOK_CLIENT_KEY=...
 TIDECRAB_TIKTOK_CLIENT_SECRET=...
+
+# TikTok işletme hesabı (daha çok veri, aşağıdaki "TikTok İşletme" bölümü)
+TIDECRAB_TTB_APP_ID=...
+TIDECRAB_TTB_SECRET=...
+TIDECRAB_TTB_AUTH_URL=https://www.tiktok.com/v2/auth/authorize?...
+
+# Kanal YouTube İş Ortağı Programı'ndaysa gelir de çekilsin
+# TIDECRAB_YT_REVENUE=1
 ```
 
 Compose'daki `tidecrab` hizmeti MindCrab'e Docker ağı içinden `http://mindcrab:3436`
@@ -78,6 +93,7 @@ Dönüş (redirect) adresleri, her platformun panelinde birebir böyle kayıtlı
 - `https://ALAN/callback/youtube`
 - `https://ALAN/callback/instagram`
 - `https://ALAN/callback/tiktok`
+- `https://ALAN/callback/tiktok-business`
 
 Platformlar HTTPS ister. Dönüş adresini yalnızca senin tarayıcının açabilmesi yeter, yani
 TideCrab'i internete açmak zorunda değilsin: bir ters vekil (Caddy) ya da yalnızca kendi
@@ -97,8 +113,17 @@ bağlaman gerekir. Kalıcı olsun istersen consent ekranında uygulamayı *In pr
 Google'ın doğrulamadığı uygulamalarda giriş sırasında bir uyarı çıkar; kendi hesabın için
 devam edebilirsin.
 
-Veri: abone, toplam izlenme, son videoların izlenme/beğeni/yorum sayısı; Analytics izni
-varsa ortalama izlenme süresi, paylaşım ve Shorts bilgisi.
+Veri (Data API): abone, toplam izlenme, video başına izlenme/beğeni/yorum, süre, Short mu.
+
+Veri (Analytics API, **YouTube Analytics API** etkinse): video başına izlenme süresi,
+ortalama izleme, izlenme yüzdesi, paylaşım, kazanılan/kaybedilen abone, beğenmeme,
+listeye ekleme; kanalın günlük raporu ve 28 günlük toplamları; kitle (ülke, yaş/cinsiyet,
+cihaz, işletim sistemi, abone olan/olmayan); trafik kaynağı, oynatma yeri, paylaşıldığı
+yer; en yeni videoların izleyici tutma eğrisi (`TIDECRAB_RETENTION_VIDEOS`, varsayılan 20).
+
+Gelir: kanal İş Ortağı Programı'ndaysa `.env`'ye `TIDECRAB_YT_REVENUE=1` yaz ve YouTube'u
+**yeniden bağla** (gelir için ayrı bir izin istenir). Program dışındaysa YouTube geliri
+reddeder; TideCrab bunu bir kez not eder ve gelirsiz devam eder.
 
 ## Instagram
 
@@ -116,7 +141,15 @@ o zaman **Bağla** adımı gerekmez. Uzun ömürlü token 60 gün geçerli, Tide
 yeniler.
 
 Veri: takipçi, takip, gönderi sayısı; gönderi/Reel başına beğeni, yorum ve (izin varsa)
-izlenme, erişim, kaydetme, paylaşım.
+izlenme, erişim, kaydetme, paylaşım, etkileşim, profil ziyareti, takip, ortalama izleme ve
+toplam izlenme süresi (Reel); hesabın günlük raporu (erişim, yeni takipçi, takip/takipten
+çıkma) ve 28 günlük toplamları (profil ziyareti, site tıklaması, etkileşen hesap);
+takipçi ve etkileşen kitle dağılımı (ülke, şehir, yaş/cinsiyet); hikayeler.
+
+- Kitle dağılımını Instagram yalnızca **100'den fazla takipçisi** olan hesaplara verir.
+- Hikayeler API'den yalnızca **24 saat** görünür. Hepsini yakalamak için
+  `TIDECRAB_INTERVAL`'i 1440 dakikadan küçük tut (varsayılan 360 yeterli). Biten hikayeler
+  notta kalır.
 
 ## TikTok
 
@@ -133,6 +166,47 @@ TikTok uygulamaları canlıya çıkmadan önce inceleme ister. İnceleme bitene 
 Veri: takipçi, takip, toplam beğeni, video sayısı; video başına izlenme, beğeni, yorum,
 paylaşım ve süre.
 
+## TikTok İşletme (Business Accounts API)
+
+TikTok'un herkese açık API'si (yukarıdaki bölüm) yalnızca toplam sayıları verir.
+İşletme/creator hesabın varsa TikTok **Accounts API** çok daha fazlasını açar: hesabın
+günlük izlenme, profil ziyareti, takipçi, beğeni/yorum/paylaşım; kitle (ülke, yaş,
+cinsiyet); video başına erişim, toplam ve ortalama izlenme süresi, sonuna kadar izleme
+yüzdesi, yeni takipçi, trafik kaynağı ve izleyici dağılımı. İkisini birlikte ayarlarsan
+TideCrab işletme modülünü kullanır, o başarısız olursa herkese açık API'ye düşer.
+
+Bu modül TikTok'un herkese açık belgelerinin bir kısmına göre yazıldı ve **gerçek API'ye
+karşı denenmedi** (sahte bir API ile denendi). İlk bağlamada bir alan reddedilirse TideCrab
+daha az alanla yeniden dener ve bunu sayfadaki platform kartında uyarı olarak gösterir.
+
+1. TikTok hesabını uygulamadan **İşletme hesabı**na çevir (Ayarlar > Hesap).
+2. [TikTok for Business geliştirici portalı](https://business-api.tiktok.com/portal)'nda
+   geliştirici hesabı aç ve bir uygulama oluştur. Uygulamaya bir logo ekle.
+3. İzin olarak **TikTok Accounts**'u seç; kapsamlar: `user.info.basic`, `user.insights`,
+   `video.list`, `video.insights`.
+4. Dönüş adresine `https://ALAN/callback/tiktok-business` yaz.
+5. 20 Mart 2026'dan beri Accounts API için ayrıca **Accounts API Access Application Form**
+   doldurman gerekiyor. Onay gelene kadar bağlantı reddedilir.
+6. Onaydan sonra **My Apps > App Detail**'den uygulama kimliğini (App ID), gizli anahtarı
+   (Secret) ve **yetkilendirme adresini** kopyala; `.env`'ye `TIDECRAB_TTB_APP_ID`,
+   `TIDECRAB_TTB_SECRET` ve `TIDECRAB_TTB_AUTH_URL` olarak yaz. TideCrab adresteki
+   `state` ve `redirect_uri`'yi kendisi değiştirir.
+7. TideCrab sayfasında **TikTok İşletme** kartında **Bağla**'ya bas. TikTok'un verdiği
+   onay kodu 10 dakika geçerli, bu yüzden izin ekranında bekleme.
+
+## API'lerin vermediği şeyler
+
+TideCrab yalnızca resmi API'lerin verdiği sayıları çekebilir. Studio uygulamalarında olup
+API'de olmayanlar:
+
+- YouTube: gösterim (impression) ve gösterim tıklama oranı (CTR), canlı (gerçek zamanlı)
+  sayılar, "izleyicilerin izlediği diğer kanallar". Analytics verisi
+  1-2 gün gecikmeli gelir.
+- Instagram: 24 saati geçmiş hikayeler (TideCrab o zamana kadar çektiyse notta durur),
+  100'den az takipçili hesapta kitle dağılımı.
+- TikTok herkese açık API: toplam izlenme süresi, kitle, trafik kaynağı (bunlar yalnızca
+  işletme modülünde).
+
 ## Ayarlar
 
 | Değişken | Varsayılan | Ne işe yarar |
@@ -146,7 +220,11 @@ paylaşım ve süre.
 | `TIDECRAB_COOKIE_SECURE` | `false` | HTTPS arkasındaysa `true` |
 | `TIDECRAB_PUBLIC_URL` | istek adresi | OAuth dönüş adresinin başı |
 | `TIDECRAB_INTERVAL` | `360` | Kaç dakikada bir çekilsin (en az 15) |
-| `TIDECRAB_MAX_ITEMS` | `200` | Platform başına en yeni kaç içerik |
+| `TIDECRAB_MAX_ITEMS` | `200` | Platform başına en yeni kaç içerik (en çok 1000) |
+| `TIDECRAB_RETENTION_VIDEOS` | `20` | İzleyici tutma eğrisi çekilecek en yeni video sayısı (en çok 200) |
+| `TIDECRAB_YT_REVENUE` | | `1`: YouTube gelirini de iste (İş Ortağı Programı gerekir) |
+| `TIDECRAB_TTB_APP_ID` / `TIDECRAB_TTB_SECRET` | | TikTok İşletme uygulamasının kimliği ve gizli anahtarı |
+| `TIDECRAB_TTB_AUTH_URL` | | Portaldan kopyalanan yetkilendirme adresi |
 | `TIDECRAB_DIR` | `Sosyal` | Notların yazılacağı klasör |
 
 Hiçbir platformun anahtarı yoksa yalnızca sayfa açılır, hiçbir şey çekilmez.
@@ -161,6 +239,8 @@ Hiçbir platformun anahtarı yoksa yalnızca sayfa açılır, hiçbir şey çeki
   okuyabildiği izinle (0600) durur; notlara yazılmaz. Bağlantıyı kesmek için sayfadaki
   **Bağlantıyı kes** düğmesi tokenı siler.
 - TideCrab platformlardan yalnızca okuma izni ister: paylaşım yapamaz, yorum yazamaz.
+- Hata mesajları sayfaya ve günlüğe yazılmadan önce içlerindeki token benzeri uzun
+  değerler silinir.
 - Sayfa giriş ister (çerez HttpOnly, SameSite=Strict; yanlış denemeler yavaşlatılır).
   Dönüş adresi herkese açıktır ama yalnızca TideCrab'in 15 dakika içinde verdiği tek
   seferlik `state` ile çalışır.
@@ -168,15 +248,17 @@ Hiçbir platformun anahtarı yoksa yalnızca sayfa açılır, hiçbir şey çeki
 ## Bellek
 
 1 GB RAM'li sunucu için tasarlandı: çekim tek, küçük (512 KB yığın) bir arka plan iş
-parçacığında çalışır. Ölçüm (yayın derlemesi, MindCrab'e anahtarla yazarken, 200 videoluk
-YouTube çekimi):
+parçacığında çalışır; sayfalar tek tek okunur ve hemen tabloya işlenir, büyük JSON
+bellekte tutulmaz. Compose'da kap `mem_limit: 64m` ile sınırlı. Ölçüm (yayın derlemesi,
+sahte API'lerle, en yüksek RSS):
 
 | Durum | Bellek (RSS) |
 | --- | --- |
-| TideCrab boşta | 6,8 MB |
-| 200 video çekip MindCrab'e yazdıktan sonra | 8,8 MB |
+| TideCrab boşta | 3-7 MB |
+| Dört platform, platform başına 200 içerik, MindCrab'e anahtarla yazarken | 11-16 MB |
+| En kötü durum: platform başına 1000 içerik, uzun açıklamalar, 200 tutma eğrisi | 26-35 MB |
 
-MindCrab'in kendisi bundan etkilenmez; istatistik kodu artık MindCrab'in içinde değil.
+MindCrab'in kendisi bundan etkilenmez; istatistik kodu MindCrab'in içinde değil.
 
 ## Sorun giderme
 
@@ -189,4 +271,7 @@ MindCrab'in kendisi bundan etkilenmez; istatistik kodu artık MindCrab'in içind
   ile birebir aynı olmalı (http/https, sondaki eğik çizgi dahil).
 - YouTube her hafta kopuyorsa uygulama hâlâ *Testing* durumunda.
 - Instagram "insights unavailable" uyarısı: hesap profesyonel değil ya da insights izni verilmedi.
+- "revenue skipped": kanal İş Ortağı Programı'nda değil ya da gelir izni için YouTube
+  yeniden bağlanmadı.
+- TikTok İşletme 401/403: Accounts API başvurusu henüz onaylanmadı ya da kapsamlar eksik.
 - `docker logs tidecrab` her çekimi anlatır.

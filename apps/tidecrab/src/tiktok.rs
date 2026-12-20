@@ -118,7 +118,7 @@ pub fn fetch(h: &Http, token: &str, max: usize) -> Result<Snapshot> {
         following: num(&u["following_count"]),
         total_likes: num(&u["likes_count"]),
         items: num(&u["video_count"]),
-        total_views: None,
+        ..Default::default()
     };
 
     let mut videos = Vec::new();
@@ -163,6 +163,7 @@ pub fn fetch(h: &Http, token: &str, max: usize) -> Result<Snapshot> {
             let views = num(&it["view_count"]);
             views_sum += views.unwrap_or(0);
             videos.push(Video {
+                id: it["id"].as_str().unwrap_or("").to_string(),
                 title: super::clean_title(title),
                 url: url.split('?').next().unwrap_or(&url).to_string(),
                 date,
@@ -188,12 +189,9 @@ pub fn fetch(h: &Http, token: &str, max: usize) -> Result<Snapshot> {
     }
     let mut account = account;
     account.total_views = Some(views_sum);
-    Ok(Snapshot {
-        platform: Platform::TikTok,
-        account,
-        videos,
-        notes: Vec::new(),
-    })
+    let mut snap = Snapshot::new(Platform::TikTok, account);
+    snap.videos = videos;
+    Ok(snap)
 }
 
 #[cfg(test)]

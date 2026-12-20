@@ -104,7 +104,18 @@ services:
       TIDECRAB_IG_TOKEN: ${TIDECRAB_IG_TOKEN:-}
       TIDECRAB_TIKTOK_CLIENT_KEY: ${TIDECRAB_TIKTOK_CLIENT_KEY:-}
       TIDECRAB_TIKTOK_CLIENT_SECRET: ${TIDECRAB_TIKTOK_CLIENT_SECRET:-}
+      # TikTok business account (Accounts API): more data than the public API.
+      TIDECRAB_TTB_APP_ID: ${TIDECRAB_TTB_APP_ID:-}
+      TIDECRAB_TTB_SECRET: ${TIDECRAB_TTB_SECRET:-}
+      TIDECRAB_TTB_AUTH_URL: ${TIDECRAB_TTB_AUTH_URL:-}
+      # YouTube revenue (only for channels in the Partner Program): 1 to ask for it.
+      TIDECRAB_YT_REVENUE: ${TIDECRAB_YT_REVENUE:-}
+      # TIDECRAB_RETENTION_VIDEOS: "20"  # newest videos with a retention curve (max 200)
+      # TIDECRAB_MAX_ITEMS: "200"        # videos per platform (max 1000)
       # TIDECRAB_INTERVAL: "360"   # minutes between fetches (15 or more)
       # TIDECRAB_DIR: Sosyal       # folder the notes go into
     # Match the owner of ./tidecrab on the host (id -u / id -g).
     user: "1000:1000"
+    # Measured with fake APIs: ~3-7 MB idle, ~13-16 MB fetching 200 videos per
+    # platform, ~35 MB at the worst case (1000 per platform, 200 retention curves).
+    mem_limit: 64m
