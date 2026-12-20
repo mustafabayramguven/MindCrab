@@ -11,9 +11,6 @@ mod app {
     pub use intcrab::memory::MemoryStoreExt;
     pub use intcrab::store::StoreExt;
 }
-mod docs {
-    pub use crab_collab::docs::*;
-}
 mod embed {
     pub use intcrab::embed::*;
 }
@@ -26,17 +23,11 @@ mod hook {
 mod note {
     pub use crab_core::note::*;
 }
-mod render {
-    pub use crab_core::render::*;
-}
 mod tasks {
     pub use crab_tasks::*;
 }
 mod bases {
     pub use crab_formats::bases::*;
-}
-mod export {
-    pub use docscrab::export::*;
 }
 mod mcp {
     pub use intcrab::mcp::*;

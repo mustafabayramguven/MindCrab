@@ -1,4 +1,4 @@
-use docscrab::api;
+use docscrab::{api, standalone};
 
 use anyhow::Result;
 use axum::Router;
@@ -47,8 +47,10 @@ enum Cmd {
 }
 
 fn router(base: Arc<BaseState>) -> Router {
-    let protected = api::routes(base.clone());
-    let public = api::public_routes(base.clone());
+    let protected = api::routes::<BaseState>()
+        .with_state(base.clone())
+        .merge(standalone::routes(base.clone()));
+    let public = api::public_routes::<BaseState>().with_state(base.clone());
     let api_router = mount_api(base, protected, &["/notes"]);
     finish_router(
         Router::new()

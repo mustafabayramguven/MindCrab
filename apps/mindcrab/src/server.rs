@@ -3,8 +3,7 @@
 use crate::app::{AResult, App, AppError};
 #[allow(unused_imports)]
 use crate::app::{CollabExt, DocsExt, MemoryStoreExt, StoreExt};
-use crate::mcp::{self, Session};
-use crate::scope::{Profile, Scope};
+use crate::scope::Profile;
 use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{Extensions, HeaderMap, HeaderValue, StatusCode, Uri, header};
@@ -21,10 +20,8 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
-#[path = "docs_api.rs"]
-mod docs_api;
+use docscrab::api as docs_api;
 
 const COOKIE: &str = "mindcrab_session";
 
@@ -40,15 +37,21 @@ pub struct Config {
 pub struct Shared {
     pub app: Arc<App>,
     pub cfg: Config,
-    sessions: Mutex<HashMap<String, String>>,
-    /// Failed web logins / API credentials, and failed MCP tokens, per client.
+    /// MCP over HTTP, served by IntCrab's handlers on the same app.
+    mcp: Arc<intcrab::server::Shared>,
+    /// Failed web logins / API credentials, per client.
     login_limit: Limiter,
-    mcp_limit: Limiter,
     /// Last ETag of each index-backed list, with the index generation it was computed at.
     list_tags: Mutex<HashMap<&'static str, (Gen, HeaderValue)>>,
 }
 
 type St = State<Arc<Shared>>;
+
+impl crab_http::Host for Shared {
+    fn core(&self) -> &Arc<crab_core::App> {
+        &self.app.core
+    }
+}
 
 fn eq(a: &str, b: &str) -> bool {
     a.as_bytes().ct_eq(b.as_bytes()).into()
@@ -134,7 +137,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/daily", post(daily))
         .route("/resolve", get(resolve))
         .route("/upload", post(upload))
-        .route("/file/{*path}", get(file))
+        .route("/file/{*path}", get(crab_http::files::file::<Shared>))
         .route("/mcp-info", get(mcp_info))
         .route("/ai-ignore", get(get_ai_ignore).put(put_ai_ignore))
         .route(
@@ -162,29 +165,21 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/memory/{id}/confirm", post(memory_confirm))
         .route("/preview", get(preview))
         .route("/canvas", get(get_canvas).put(put_canvas))
-        .merge(docs_api::routes())
+        .merge(docs_api::routes::<Shared>())
+        .merge(docs_api::event_routes::<Shared>())
         .layer(middleware::from_fn_with_state(shared.clone(), etag))
         .layer(middleware::from_fn_with_state(shared.clone(), require_auth))
         .route("/login", post(login))
         .route("/logout", post(logout))
         .route("/health", get(|| async { "ok" }));
 
+    let mcp = intcrab::server::mcp_routes(shared.mcp.clone());
     Router::new()
         .nest("/api", api)
-        // Trailing-slash variants too: a connector URL ending in `/` would otherwise
-        // hit the web UI and get 405 for POST.
-        .route("/mcp", post(mcp_post).get(mcp_get).delete(mcp_delete))
-        .route("/mcp/", post(mcp_post).get(mcp_get).delete(mcp_delete))
-        .route(
-            "/mcp/{token}",
-            post(mcp_post_path).get(mcp_get).delete(mcp_delete_path),
-        )
-        .route(
-            "/mcp/{token}/",
-            post(mcp_post_path).get(mcp_get).delete(mcp_delete_path),
-        )
-        .merge(docs_api::public_routes())
+        .merge(docs_api::public_routes::<Shared>())
         .merge(crate::web::routes())
+        .with_state(shared)
+        .merge(mcp)
         .layer(DefaultBodyLimit::max(
             crate::vault::MAX_FILE_BYTES + 1024 * 1024,
         ))
@@ -203,7 +198,6 @@ pub fn router(shared: Arc<Shared>) -> Router {
                 )
             }),
         )
-        .with_state(shared)
 }
 
 /// Request URI for logs, with the secret part of `/mcp/{token}` URLs masked.
@@ -329,12 +323,21 @@ async fn etag(State(st): St, req: Request, next: Next) -> Response {
 }
 
 pub fn shared(app: Arc<App>, cfg: Config) -> Arc<Shared> {
+    let mcp = intcrab::server::shared(
+        app.clone(),
+        intcrab::server::Config {
+            mcp_token: cfg.mcp_token.clone(),
+            mcp_read_only: cfg.mcp_read_only,
+            mcp_profile: cfg.mcp_profile,
+        },
+        cfg.web_token.clone(),
+        cfg.cookie_secure,
+    );
     Arc::new(Shared {
         app,
         cfg,
-        sessions: Mutex::new(HashMap::new()),
+        mcp,
         login_limit: Limiter::new(),
-        mcp_limit: Limiter::new(),
         list_tags: Mutex::new(HashMap::new()),
     })
 }
@@ -706,180 +709,6 @@ async fn upload(State(st): St, Query(q): Query<UploadQ>, body: Bytes) -> ApiResu
     .await
 }
 
-/// Files up to this size are read in one go; bigger ones are streamed from disk.
-const STREAM_ABOVE: u64 = 256 << 10;
-
-/// Absolute path and size of a vault file, refusing anything a symlink would take
-/// outside the vault.
-fn vault_file(app: &App, path: &str) -> AResult<(std::path::PathBuf, u64)> {
-    let clean =
-        crate::vault::Vault::clean(path).map_err(|e| AppError::BadRequest(e.to_string()))?;
-    let missing = || AppError::NotFound(format!("file not found: {clean}"));
-    let real = app
-        .vault
-        .abs(&clean)
-        .canonicalize()
-        .map_err(|_| missing())?;
-    let meta = std::fs::metadata(&real).map_err(|_| missing())?;
-    if !real.starts_with(app.vault.root()) || !meta.is_file() {
-        return Err(missing());
-    }
-    Ok((real, meta.len()))
-}
-
-#[derive(Debug, PartialEq)]
-enum ByteRange {
-    Whole,
-    /// Inclusive first and last byte.
-    Part(u64, u64),
-    Unsatisfiable,
-}
-
-/// Parses a `Range` header against a file of `size` bytes. Only a single `bytes=` range is
-/// honoured (what media players and PDF viewers send); anything else gets the whole
-/// file, which RFC 9110 allows.
-fn byte_range(spec: Option<&str>, size: u64) -> ByteRange {
-    let Some(spec) = spec.map(str::trim) else {
-        return ByteRange::Whole;
-    };
-    let Some(set) = spec
-        .get(..6)
-        .filter(|unit| unit.eq_ignore_ascii_case("bytes="))
-        .map(|_| &spec[6..])
-    else {
-        return ByteRange::Whole;
-    };
-    let Some((a, b)) = set.split_once('-').filter(|_| !set.contains(',')) else {
-        return ByteRange::Whole;
-    };
-    let (a, b) = (a.trim(), b.trim());
-    if a.is_empty() {
-        // Suffix range: the last `n` bytes.
-        return match b.parse::<u64>() {
-            Ok(0) => ByteRange::Unsatisfiable,
-            Ok(_) if size == 0 => ByteRange::Unsatisfiable,
-            Ok(n) => ByteRange::Part(size.saturating_sub(n), size - 1),
-            Err(_) => ByteRange::Whole,
-        };
-    }
-    let Ok(start) = a.parse::<u64>() else {
-        return ByteRange::Whole;
-    };
-    let end = match b {
-        "" => u64::MAX,
-        b => match b.parse::<u64>() {
-            Ok(e) if e >= start => e,
-            _ => return ByteRange::Whole,
-        },
-    };
-    if start >= size {
-        return ByteRange::Unsatisfiable;
-    }
-    ByteRange::Part(start, end.min(size - 1))
-}
-
-enum FileBody {
-    Memory(Bytes),
-    Disk(tokio::fs::File),
-}
-
-async fn file(State(st): St, Path(path): Path<String>, headers: HeaderMap) -> ApiResult<Response> {
-    let p = path.clone();
-    let (abs, size) = run(&st, move |app| vault_file(app, &p)).await?;
-    let io_err = |e: std::io::Error| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
-    let (source, size) = if size <= STREAM_ABOVE {
-        let p = path.clone();
-        let bytes = Bytes::from(run(&st, move |app| app.read_file(&p)).await?);
-        let n = bytes.len() as u64;
-        (FileBody::Memory(bytes), n)
-    } else {
-        let f = tokio::fs::File::open(&abs).await.map_err(io_err)?;
-        (FileBody::Disk(f), size)
-    };
-    // A conditional range (`If-Range`) cannot match: we send no validators.
-    let range = headers
-        .get(header::RANGE)
-        .filter(|_| !headers.contains_key(header::IF_RANGE))
-        .and_then(|v| v.to_str().ok());
-    let (start, len, partial) = match byte_range(range, size) {
-        ByteRange::Whole => (0, size, false),
-        ByteRange::Part(a, b) => (a, b - a + 1, true),
-        ByteRange::Unsatisfiable => {
-            let mut r = StatusCode::RANGE_NOT_SATISFIABLE.into_response();
-            r.headers_mut().insert(
-                header::CONTENT_RANGE,
-                HeaderValue::from_str(&format!("bytes */{size}")).expect("ascii"),
-            );
-            return Ok(r);
-        }
-    };
-    let body = match source {
-        FileBody::Memory(b) => Body::from(b.slice(start as usize..(start + len) as usize)),
-        FileBody::Disk(mut f) => {
-            if start > 0 {
-                f.seek(std::io::SeekFrom::Start(start))
-                    .await
-                    .map_err(io_err)?;
-            }
-            Body::from_stream(tokio_util::io::ReaderStream::with_capacity(
-                f.take(len),
-                64 << 10,
-            ))
-        }
-    };
-    let mime = mime_guess::from_path(&path).first_or_octet_stream();
-    let mut resp = Response::new(body);
-    let h = resp.headers_mut();
-    h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
-    if partial {
-        // A 206 also keeps the compression layer away from media streams.
-        h.insert(
-            header::CONTENT_RANGE,
-            HeaderValue::from_str(&format!("bytes {start}-{}/{size}", start + len - 1))
-                .expect("ascii"),
-        );
-    }
-    // SVG and HTML could run scripts when opened directly; sandbox them.
-    h.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(
-            "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox",
-        ),
-    );
-    h.insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
-    let safe_inline = mime.type_() == "image"
-        || mime.essence_str() == "application/pdf"
-        || mime.type_() == "audio"
-        || mime.type_() == "video";
-    let ct = if mime.essence_str() == "text/html" {
-        "text/plain; charset=utf-8".to_string()
-    } else {
-        mime.to_string()
-    };
-    h.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_str(&ct).unwrap_or(HeaderValue::from_static("application/octet-stream")),
-    );
-    if !safe_inline {
-        h.insert(
-            header::CONTENT_DISPOSITION,
-            HeaderValue::from_static("attachment"),
-        );
-    }
-    h.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, max-age=300"),
-    );
-    if partial {
-        *resp.status_mut() = StatusCode::PARTIAL_CONTENT;
-    }
-    Ok(resp)
-}
-
 async fn mcp_info(State(st): St, headers: HeaderMap) -> Json<Value> {
     let host = headers
         .get(header::HOST)
@@ -897,229 +726,6 @@ async fn mcp_info(State(st): St, headers: HeaderMap) -> Json<Value> {
         "read_only": st.cfg.mcp_read_only,
         "separate_token": st.cfg.mcp_token != st.cfg.web_token,
     }))
-}
-
-// ------------------------------------------------------------------ MCP
-
-/// Main MCP token → full scope; otherwise a named connection's token.
-async fn resolve_scope(st: &Arc<Shared>, token: &str) -> Option<(Scope, bool)> {
-    if eq(token, &st.cfg.mcp_token) {
-        return Some((
-            Scope::full("default", st.cfg.mcp_read_only, false).with_profile(st.cfg.mcp_profile),
-            false,
-        ));
-    }
-    if !token.starts_with("mcc_") {
-        return None;
-    }
-    let app = st.app.clone();
-    let t = token.to_string();
-    tokio::task::spawn_blocking(move || app.idx().connection_scope(&t).ok().flatten())
-        .await
-        .ok()
-        .flatten()
-        .map(|s| (s, true))
-}
-
-fn mcp_unauthorized() -> Response {
-    let mut r = (
-        StatusCode::UNAUTHORIZED,
-        Json(json!({"error": "invalid or missing MCP token"})),
-    )
-        .into_response();
-    r.headers_mut().insert(
-        header::WWW_AUTHENTICATE,
-        HeaderValue::from_static("Bearer realm=\"mindcrab\""),
-    );
-    r
-}
-
-/// Resolves the token of an MCP request (bearer header or `/mcp/{token}` path). A wrong
-/// token is answered 401 (a 404 made MCP clients report "not implemented"); failures
-/// are throttled per client.
-// The error is a ready-made axum Response, returned straight to the client.
-#[allow(clippy::result_large_err)]
-async fn mcp_auth(
-    st: &Arc<Shared>,
-    ext: &Extensions,
-    headers: &HeaderMap,
-    token: Option<&str>,
-) -> Result<(Scope, bool), Response> {
-    let Some(token) = token.filter(|t| !t.is_empty()) else {
-        return Err(mcp_unauthorized());
-    };
-    let who = client_key(ext, headers);
-    st.mcp_limit.check(&who).map_err(too_many)?;
-    if let Some(scope) = resolve_scope(st, token).await {
-        return Ok(scope);
-    }
-    st.mcp_limit.fail(&who, token);
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    Err(mcp_unauthorized())
-}
-
-async fn mcp_post(State(st): St, ext: Extensions, headers: HeaderMap, body: Bytes) -> Response {
-    let auth = mcp_auth(&st, &ext, &headers, bearer(&headers)).await;
-    match auth {
-        Ok(scope) => mcp_dispatch(st, headers, body, scope).await,
-        Err(r) => r,
-    }
-}
-
-async fn mcp_post_path(
-    State(st): St,
-    Path(token): Path<String>,
-    ext: Extensions,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let auth = mcp_auth(&st, &ext, &headers, Some(&token)).await;
-    match auth {
-        Ok(scope) => mcp_dispatch(st, headers, body, scope).await,
-        Err(r) => r,
-    }
-}
-
-/// The `MCP-Protocol-Version` (header or 2026-style `_meta`) of a non-`initialize`
-/// request, when this server does not speak it.
-fn unsupported_version(headers: &HeaderMap, msg: &Value) -> Option<String> {
-    if msg.get("method").and_then(Value::as_str) == Some("initialize") {
-        return None;
-    }
-    let header = headers
-        .get("mcp-protocol-version")
-        .map(|v| v.to_str().unwrap_or("?").trim().to_string());
-    let meta = msg
-        .pointer("/params/_meta/io.modelcontextprotocol~1protocolVersion")
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    [header, meta]
-        .into_iter()
-        .flatten()
-        .find(|v| !mcp::SUPPORTED_VERSIONS.contains(&v.as_str()))
-}
-
-async fn mcp_dispatch(
-    st: Arc<Shared>,
-    headers: HeaderMap,
-    body: Bytes,
-    (scope, named): (Scope, bool),
-) -> Response {
-    let msg: Value = match serde_json::from_slice(&body) {
-        Ok(v) => v,
-        Err(e) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": format!("parse error: {e}")}})),
-            )
-                .into_response();
-        }
-    };
-    // Spec (2025-06-18+): unsupported protocol version → 400. The plain JSON-RPC error
-    // (not a 2026 "modern" one) tells dual-era clients to fall back to `initialize`.
-    if let Some(v) = unsupported_version(&headers, &msg) {
-        let id = msg.get("id").cloned().unwrap_or(Value::Null);
-        let message = format!(
-            "unsupported MCP-Protocol-Version {v:?}; supported: {} (start with initialize)",
-            mcp::SUPPORTED_VERSIONS.join(", ")
-        );
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(
-                json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32600, "message": message}}),
-            ),
-        )
-            .into_response();
-    }
-    let is_init = msg.get("method").and_then(Value::as_str) == Some("initialize");
-    let sid_in = headers
-        .get("mcp-session-id")
-        .and_then(|h| h.to_str().ok())
-        .map(str::to_string);
-    let fallback = headers
-        .get(header::USER_AGENT)
-        .and_then(|h| h.to_str().ok())
-        .and_then(|ua| ua.split(['/', ' ']).next())
-        .filter(|s| !s.is_empty())
-        .unwrap_or("mcp")
-        .to_lowercase();
-    let client = sid_in
-        .as_ref()
-        .and_then(|sid| st.sessions.lock().unwrap().get(sid).cloned())
-        .unwrap_or(fallback);
-    let app = st.app.clone();
-    let result = tokio::task::spawn_blocking(move || {
-        let mut session = Session::new(scope, named);
-        session.client = client;
-        let out = mcp::handle(&app, &mut session, msg);
-        (out, session.client)
-    })
-    .await;
-    let (out, client) = match result {
-        Ok(r) => r,
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    };
-
-    let mut new_sid = None;
-    if is_init {
-        let mut b = [0u8; 16];
-        let _ = getrandom::fill(&mut b);
-        let sid = hex::encode(b);
-        let mut map = st.sessions.lock().unwrap();
-        if map.len() > 2000 {
-            map.clear();
-        }
-        map.insert(sid.clone(), client);
-        new_sid = Some(sid);
-    }
-
-    let mut resp = match out {
-        Some(v) => Json(v).into_response(),
-        None => StatusCode::ACCEPTED.into_response(),
-    };
-    if let Some(sid) = new_sid
-        && let Ok(v) = HeaderValue::from_str(&sid)
-    {
-        resp.headers_mut().insert("mcp-session-id", v);
-    }
-    resp
-}
-
-async fn mcp_get() -> Response {
-    // No server-initiated stream; clients fall back to plain request/response.
-    let mut r = StatusCode::METHOD_NOT_ALLOWED.into_response();
-    r.headers_mut()
-        .insert(header::ALLOW, HeaderValue::from_static("POST, DELETE"));
-    r
-}
-
-fn end_session(st: &Shared, headers: &HeaderMap) -> Response {
-    if let Some(sid) = headers.get("mcp-session-id").and_then(|h| h.to_str().ok()) {
-        st.sessions.lock().unwrap().remove(sid);
-    }
-    StatusCode::OK.into_response()
-}
-
-/// Session termination needs the same credentials as the requests of the session.
-async fn mcp_delete(State(st): St, ext: Extensions, headers: HeaderMap) -> Response {
-    let auth = mcp_auth(&st, &ext, &headers, bearer(&headers)).await;
-    match auth {
-        Ok(_) => end_session(&st, &headers),
-        Err(r) => r,
-    }
-}
-
-async fn mcp_delete_path(
-    State(st): St,
-    Path(token): Path<String>,
-    ext: Extensions,
-    headers: HeaderMap,
-) -> Response {
-    let auth = mcp_auth(&st, &ext, &headers, Some(&token)).await;
-    match auth {
-        Ok(_) => end_session(&st, &headers),
-        Err(r) => r,
-    }
 }
 
 // ------------------------------------------------------------------ auth throttling
@@ -1767,23 +1373,6 @@ mod tests {
     }
 
     #[test]
-    fn byte_ranges() {
-        use ByteRange::*;
-        assert_eq!(byte_range(None, 10), Whole);
-        assert_eq!(byte_range(Some("bytes=0-"), 10), Part(0, 9));
-        assert_eq!(byte_range(Some("bytes=2-4"), 10), Part(2, 4));
-        assert_eq!(byte_range(Some("bytes=5-100"), 10), Part(5, 9));
-        assert_eq!(byte_range(Some("bytes=-3"), 10), Part(7, 9));
-        assert_eq!(byte_range(Some("bytes=-30"), 10), Part(0, 9));
-        assert_eq!(byte_range(Some("bytes=10-"), 10), Unsatisfiable);
-        assert_eq!(byte_range(Some("bytes=-0"), 10), Unsatisfiable);
-        assert_eq!(byte_range(Some("bytes=0-1,4-5"), 10), Whole);
-        assert_eq!(byte_range(Some("bytes=4-2"), 10), Whole);
-        assert_eq!(byte_range(Some("items=0-1"), 10), Whole);
-        assert_eq!(byte_range(Some("bytes=x-"), 10), Whole);
-    }
-
-    #[test]
     fn mcp_token_is_not_logged() {
         let uri: Uri = "/mcp/mc_secret?x=1".parse().unwrap();
         assert_eq!(log_uri(&uri), "/mcp/<token>");
@@ -1792,28 +1381,7 @@ mod tests {
     }
 
     #[test]
-    fn protocol_version_header() {
-        let mut h = HeaderMap::new();
-        let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
-        assert_eq!(unsupported_version(&h, &list), None);
-        h.insert(
-            "mcp-protocol-version",
-            HeaderValue::from_static("2025-06-18"),
-        );
-        assert_eq!(unsupported_version(&h, &list), None);
-        h.insert(
-            "mcp-protocol-version",
-            HeaderValue::from_static("2026-07-28"),
-        );
-        assert_eq!(
-            unsupported_version(&h, &list).as_deref(),
-            Some("2026-07-28")
-        );
-        let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"});
-        assert_eq!(unsupported_version(&h, &init), None);
-        let modern = json!({"jsonrpc": "2.0", "id": 1, "method": "server/discover",
-            "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}}});
-        assert!(unsupported_version(&HeaderMap::new(), &modern).is_some());
+    fn index_backed_routes() {
         assert_eq!(gen_route("/tree"), Some("tree"));
         assert_eq!(gen_route("/api/graph"), Some("graph"));
         assert_eq!(gen_route("/note"), None);

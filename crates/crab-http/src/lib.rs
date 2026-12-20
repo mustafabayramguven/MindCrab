@@ -3,6 +3,7 @@ pub mod auth;
 pub mod error;
 pub mod etag;
 pub mod events;
+pub mod files;
 pub mod switcher;
 
 use axum::Router;
@@ -45,6 +46,19 @@ impl BaseState {
             login_limit: Limiter::new(),
             list_tags: std::sync::Mutex::new(std::collections::HashMap::new()),
         })
+    }
+}
+
+/// Any HTTP state that can hand out the shared vault [`App`]. Feature crates write their
+/// handlers against this, so the same router serves the full MindCrab app and the
+/// feature's own standalone binary.
+pub trait Host: Send + Sync + 'static {
+    fn core(&self) -> &Arc<App>;
+}
+
+impl Host for BaseState {
+    fn core(&self) -> &Arc<App> {
+        &self.app
     }
 }
 

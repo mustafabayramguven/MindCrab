@@ -18,6 +18,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 pub struct Config {
     pub mcp_token: String,
@@ -94,18 +95,7 @@ pub fn router<A: rust_embed::RustEmbed + Send + Sync + 'static>(st: Arc<Shared>)
         .with_state(st.clone());
 
     let api = mount_api(st.base.clone(), protected, &[]);
-    let mcp = Router::new()
-        .route("/mcp", post(mcp_post).get(mcp_get).delete(mcp_delete))
-        .route("/mcp/", post(mcp_post).get(mcp_get).delete(mcp_delete))
-        .route(
-            "/mcp/{token}",
-            post(mcp_post_path).get(mcp_get).delete(mcp_delete_path),
-        )
-        .route(
-            "/mcp/{token}/",
-            post(mcp_post_path).get(mcp_get).delete(mcp_delete_path),
-        )
-        .with_state(st);
+    let mcp = mcp_routes(st);
 
     crab_http::finish_router(
         Router::new()
@@ -116,85 +106,112 @@ pub fn router<A: rust_embed::RustEmbed + Send + Sync + 'static>(st: Arc<Shared>)
     )
 }
 
+/// MCP over Streamable HTTP: `/mcp`, `/mcp/` and the token-in-path variants.
+pub fn mcp_routes(st: Arc<Shared>) -> Router {
+    // Trailing-slash variants too: a connector URL ending in `/` would otherwise
+    // hit the web UI and get 405 for POST.
+    Router::new()
+        .route("/mcp", post(mcp_post).get(mcp_get).delete(mcp_delete))
+        .route("/mcp/", post(mcp_post).get(mcp_get).delete(mcp_delete))
+        .route(
+            "/mcp/{token}",
+            post(mcp_post_path).get(mcp_get).delete(mcp_delete_path),
+        )
+        .route(
+            "/mcp/{token}/",
+            post(mcp_post_path).get(mcp_get).delete(mcp_delete_path),
+        )
+        .with_state(st)
+}
+
 // ------------------------------------------------------------------ MCP HTTP
+//
+// Shared with the full MindCrab app, which mounts [`mcp_routes`].
 
 async fn mcp_info(State(st): St, headers: HeaderMap) -> Json<Value> {
     let host = headers
         .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("your-server");
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("localhost:3436");
     let proto = headers
         .get("x-forwarded-proto")
-        .and_then(|v| v.to_str().ok())
+        .and_then(|h| h.to_str().ok())
         .unwrap_or("http");
     let base = format!("{proto}://{host}");
     Json(json!({
-        "endpoint": format!("{base}/mcp"),
-        "connector_url": format!("{base}/mcp/{}", st.cfg.mcp_token),
+        "url": format!("{base}/mcp"),
+        "url_with_token": format!("{base}/mcp/{}", st.cfg.mcp_token),
         "token": st.cfg.mcp_token,
         "read_only": st.cfg.mcp_read_only,
-        "profile": st.cfg.mcp_profile.as_str(),
+        "separate_token": st.cfg.mcp_token != st.base.cfg.web_token,
     }))
 }
 
+// ------------------------------------------------------------------ MCP
+
+/// Main MCP token → full scope; otherwise a named connection's token.
 async fn resolve_scope(st: &Arc<Shared>, token: &str) -> Option<(Scope, bool)> {
     if eq(token, &st.cfg.mcp_token) {
         return Some((
-            Scope::full("main", st.cfg.mcp_read_only, false).with_profile(st.cfg.mcp_profile),
-            true,
+            Scope::full("default", st.cfg.mcp_read_only, false).with_profile(st.cfg.mcp_profile),
+            false,
         ));
     }
-    let tok = token.to_string();
+    if !token.starts_with("mcc_") {
+        return None;
+    }
     let app = st.app.clone();
-    tokio::task::spawn_blocking(move || app.idx().connection_scope(&tok).ok().flatten())
+    let t = token.to_string();
+    tokio::task::spawn_blocking(move || app.idx().connection_scope(&t).ok().flatten())
         .await
         .ok()
         .flatten()
-        .map(|s| (s, false))
+        .map(|s| (s, true))
 }
 
 fn mcp_unauthorized() -> Response {
     let mut r = (
         StatusCode::UNAUTHORIZED,
-        Json(json!({"jsonrpc":"2.0","error":{"code":-32001,"message":"invalid or missing MCP token"}})),
+        Json(json!({"error": "invalid or missing MCP token"})),
     )
         .into_response();
-    r.headers_mut()
-        .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+    r.headers_mut().insert(
+        header::WWW_AUTHENTICATE,
+        HeaderValue::from_static("Bearer realm=\"mindcrab\""),
+    );
     r
 }
 
+/// Resolves the token of an MCP request (bearer header or `/mcp/{token}` path). A wrong
+/// token is answered 401 (a 404 made MCP clients report "not implemented"); failures
+/// are throttled per client.
+// The error is a ready-made axum Response, returned straight to the client.
+#[allow(clippy::result_large_err)]
 async fn mcp_auth(
     st: &Arc<Shared>,
     ext: &Extensions,
     headers: &HeaderMap,
-    path_token: Option<&str>,
-) -> Result<(Scope, bool), Box<Response>> {
-    let who = client_key(ext, headers);
-    if let Err(wait) = st.mcp_limit.check(&who) {
-        return Err(Box::new(too_many(wait)));
-    }
-    let Some(token) = path_token.or_else(|| bearer(headers)) else {
-        return Err(Box::new(mcp_unauthorized()));
+    token: Option<&str>,
+) -> Result<(Scope, bool), Response> {
+    let Some(token) = token.filter(|t| !t.is_empty()) else {
+        return Err(mcp_unauthorized());
     };
-    match resolve_scope(st, token).await {
-        Some(ok) => {
-            st.mcp_limit.clear(&who);
-            Ok(ok)
-        }
-        None => {
-            st.mcp_limit.fail(&who, token);
-            Err(Box::new(mcp_unauthorized()))
-        }
+    let who = client_key(ext, headers);
+    st.mcp_limit.check(&who).map_err(too_many)?;
+    if let Some(scope) = resolve_scope(st, token).await {
+        return Ok(scope);
     }
+    st.mcp_limit.fail(&who, token);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    Err(mcp_unauthorized())
 }
 
 async fn mcp_post(State(st): St, ext: Extensions, headers: HeaderMap, body: Bytes) -> Response {
-    let (scope, _) = match mcp_auth(&st, &ext, &headers, None).await {
-        Ok(s) => s,
-        Err(r) => return *r,
-    };
-    mcp_dispatch(st, scope, headers, body).await
+    let auth = mcp_auth(&st, &ext, &headers, bearer(&headers)).await;
+    match auth {
+        Ok(scope) => mcp_dispatch(st, headers, body, scope).await,
+        Err(r) => r,
+    }
 }
 
 async fn mcp_post_path(
@@ -204,84 +221,140 @@ async fn mcp_post_path(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (scope, _) = match mcp_auth(&st, &ext, &headers, Some(&token)).await {
-        Ok(s) => s,
-        Err(r) => return *r,
-    };
-    mcp_dispatch(st, scope, headers, body).await
+    let auth = mcp_auth(&st, &ext, &headers, Some(&token)).await;
+    match auth {
+        Ok(scope) => mcp_dispatch(st, headers, body, scope).await,
+        Err(r) => r,
+    }
 }
 
-async fn mcp_dispatch(st: Arc<Shared>, scope: Scope, headers: HeaderMap, body: Bytes) -> Response {
+/// The `MCP-Protocol-Version` (header or 2026-style `_meta`) of a non-`initialize`
+/// request, when this server does not speak it.
+fn unsupported_version(headers: &HeaderMap, msg: &Value) -> Option<String> {
+    if msg.get("method").and_then(Value::as_str) == Some("initialize") {
+        return None;
+    }
+    let header = headers
+        .get("mcp-protocol-version")
+        .map(|v| v.to_str().unwrap_or("?").trim().to_string());
+    let meta = msg
+        .pointer("/params/_meta/io.modelcontextprotocol~1protocolVersion")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    [header, meta]
+        .into_iter()
+        .flatten()
+        .find(|v| !mcp::SUPPORTED_VERSIONS.contains(&v.as_str()))
+}
+
+async fn mcp_dispatch(
+    st: Arc<Shared>,
+    headers: HeaderMap,
+    body: Bytes,
+    (scope, named): (Scope, bool),
+) -> Response {
     let msg: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
         Err(e) => {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":format!("parse error: {e}")}})),
+                Json(json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": format!("parse error: {e}")}})),
             )
                 .into_response();
         }
     };
+    // Spec (2025-06-18+): unsupported protocol version → 400. The plain JSON-RPC error
+    // (not a 2026 "modern" one) tells dual-era clients to fall back to `initialize`.
+    if let Some(v) = unsupported_version(&headers, &msg) {
+        let id = msg.get("id").cloned().unwrap_or(Value::Null);
+        let message = format!(
+            "unsupported MCP-Protocol-Version {v:?}; supported: {} (start with initialize)",
+            mcp::SUPPORTED_VERSIONS.join(", ")
+        );
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(
+                json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32600, "message": message}}),
+            ),
+        )
+            .into_response();
+    }
+    let is_init = msg.get("method").and_then(Value::as_str) == Some("initialize");
     let sid_in = headers
         .get("mcp-session-id")
-        .and_then(|v| v.to_str().ok())
-        .map(String::from);
-    let mut sid_out = sid_in.clone();
-    let is_init = msg.get("method").and_then(Value::as_str) == Some("initialize");
-    let client = if let Some(sid) = &sid_in {
-        st.sessions
-            .lock()
-            .unwrap()
-            .get(sid)
-            .cloned()
-            .unwrap_or_else(|| "http".into())
-    } else {
-        "http".into()
-    };
-    let mut session = Session::new(scope, true);
-    session.client = client;
+        .and_then(|h| h.to_str().ok())
+        .map(str::to_string);
+    let fallback = headers
+        .get(header::USER_AGENT)
+        .and_then(|h| h.to_str().ok())
+        .and_then(|ua| ua.split(['/', ' ']).next())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("mcp")
+        .to_lowercase();
+    let client = sid_in
+        .as_ref()
+        .and_then(|sid| st.sessions.lock().unwrap().get(sid).cloned())
+        .unwrap_or(fallback);
     let app = st.app.clone();
-    let (reply, new_client) = tokio::task::spawn_blocking(move || {
-        let r = mcp::handle(&app, &mut session, msg);
-        (r, session.client)
+    let result = tokio::task::spawn_blocking(move || {
+        let mut session = Session::new(scope, named);
+        session.client = client;
+        let out = mcp::handle(&app, &mut session, msg);
+        (out, session.client)
     })
-    .await
-    .unwrap_or((None, "http".into()));
-    if is_init && reply.is_some() {
+    .await;
+    let (out, client) = match result {
+        Ok(r) => r,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+
+    let mut new_sid = None;
+    if is_init {
         let mut b = [0u8; 16];
         let _ = getrandom::fill(&mut b);
         let sid = hex::encode(b);
         let mut map = st.sessions.lock().unwrap();
-        if map.len() > 2048 {
+        if map.len() > 2000 {
             map.clear();
         }
-        map.insert(sid.clone(), new_client);
-        sid_out = Some(sid);
+        map.insert(sid.clone(), client);
+        new_sid = Some(sid);
     }
-    let Some(r) = reply else {
-        return StatusCode::ACCEPTED.into_response();
+
+    let mut resp = match out {
+        Some(v) => Json(v).into_response(),
+        None => StatusCode::ACCEPTED.into_response(),
     };
-    let mut resp = (StatusCode::OK, Json(r)).into_response();
-    if let Some(sid) = sid_out
-        && let Ok(hv) = HeaderValue::from_str(&sid)
+    if let Some(sid) = new_sid
+        && let Ok(v) = HeaderValue::from_str(&sid)
     {
-        resp.headers_mut().insert("mcp-session-id", hv);
+        resp.headers_mut().insert("mcp-session-id", v);
     }
     resp
 }
 
 async fn mcp_get() -> Response {
-    StatusCode::METHOD_NOT_ALLOWED.into_response()
+    // No server-initiated stream; clients fall back to plain request/response.
+    let mut r = StatusCode::METHOD_NOT_ALLOWED.into_response();
+    r.headers_mut()
+        .insert(header::ALLOW, HeaderValue::from_static("POST, DELETE"));
+    r
 }
 
-async fn mcp_delete(State(st): St, ext: Extensions, headers: HeaderMap) -> Response {
-    if let Err(r) = mcp_auth(&st, &ext, &headers, None).await {
-        return *r;
-    }
-    if let Some(sid) = headers.get("mcp-session-id").and_then(|v| v.to_str().ok()) {
+fn end_session(st: &Shared, headers: &HeaderMap) -> Response {
+    if let Some(sid) = headers.get("mcp-session-id").and_then(|h| h.to_str().ok()) {
         st.sessions.lock().unwrap().remove(sid);
     }
     StatusCode::OK.into_response()
+}
+
+/// Session termination needs the same credentials as the requests of the session.
+async fn mcp_delete(State(st): St, ext: Extensions, headers: HeaderMap) -> Response {
+    let auth = mcp_auth(&st, &ext, &headers, bearer(&headers)).await;
+    match auth {
+        Ok(_) => end_session(&st, &headers),
+        Err(r) => r,
+    }
 }
 
 async fn mcp_delete_path(
@@ -290,13 +363,11 @@ async fn mcp_delete_path(
     ext: Extensions,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(r) = mcp_auth(&st, &ext, &headers, Some(&token)).await {
-        return *r;
+    let auth = mcp_auth(&st, &ext, &headers, Some(&token)).await;
+    match auth {
+        Ok(_) => end_session(&st, &headers),
+        Err(r) => r,
     }
-    if let Some(sid) = headers.get("mcp-session-id").and_then(|v| v.to_str().ok()) {
-        st.sessions.lock().unwrap().remove(sid);
-    }
-    StatusCode::OK.into_response()
 }
 
 // ------------------------------------------------------------------ privacy & connections
@@ -553,4 +624,34 @@ async fn search(State(st): St, Query(q): Query<SearchQ>) -> ApiResult<Json<Value
         ))
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protocol_version_header() {
+        let mut h = HeaderMap::new();
+        let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+        assert_eq!(unsupported_version(&h, &list), None);
+        h.insert(
+            "mcp-protocol-version",
+            HeaderValue::from_static("2025-06-18"),
+        );
+        assert_eq!(unsupported_version(&h, &list), None);
+        h.insert(
+            "mcp-protocol-version",
+            HeaderValue::from_static("2026-07-28"),
+        );
+        assert_eq!(
+            unsupported_version(&h, &list).as_deref(),
+            Some("2026-07-28")
+        );
+        let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"});
+        assert_eq!(unsupported_version(&h, &init), None);
+        let modern = json!({"jsonrpc": "2.0", "id": 1, "method": "server/discover",
+            "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}}});
+        assert!(unsupported_version(&HeaderMap::new(), &modern).is_some());
+    }
 }

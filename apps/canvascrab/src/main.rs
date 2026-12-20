@@ -1,7 +1,5 @@
 use anyhow::Result;
-use axum::extract::{Path, Query, State};
-use axum::http::{StatusCode, header};
-use axum::response::{IntoResponse, Response};
+use axum::extract::{Query, State};
 use axum::routing::get;
 use axum::{Json, Router};
 use canvascrab::{list_canvases, read_canvas, write_canvas};
@@ -41,6 +39,15 @@ struct Cli {
     token: Option<String>,
     #[arg(long, env = "CRAB_COOKIE_SECURE", value_parser = BoolishValueParser::new())]
     cookie_secure: bool,
+    #[command(subcommand)]
+    cmd: Option<Cmd>,
+}
+
+/// `serve` is the default; it exists so every app takes the same command line
+/// (the shared Dockerfile runs `crab-app serve`).
+#[derive(clap::Subcommand)]
+enum Cmd {
+    Serve,
 }
 
 #[derive(Deserialize)]
@@ -105,28 +112,13 @@ async fn api_note(
     .await
 }
 
-async fn api_file(
-    State(st): State<Arc<BaseState>>,
-    Path(path): Path<String>,
-) -> ApiResult<Response> {
-    let p = path.clone();
-    let bytes = run(&st.app, move |app| app.read_file(&p)).await?;
-    let mime = mime_guess::from_path(&path).first_or_octet_stream();
-    Ok((
-        StatusCode::OK,
-        [(header::CONTENT_TYPE, mime.as_ref().to_string())],
-        bytes,
-    )
-        .into_response())
-}
-
 fn router(base: Arc<BaseState>) -> Router {
     let protected = Router::new()
         .route("/canvases", get(api_canvases))
         .route("/canvas", get(api_get_canvas).put(api_put_canvas))
         .route("/notes", get(api_notes))
         .route("/note", get(api_note))
-        .route("/file/{*path}", get(api_file))
+        .route("/file/{*path}", get(crab_http::files::file::<BaseState>))
         .with_state(base.clone());
 
     let api = mount_api(base, protected, &["/canvases"]);
