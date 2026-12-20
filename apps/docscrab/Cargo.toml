@@ -1,0 +1,26 @@
+[package]
+name = "docscrab"
+version = "1.4.0"
+edition = "2024"
+license = "MIT"
+description = "Comments, suggested edits, smart tables, bases, artifacts, sharing and export for MindCrab vaults"
+
+[dependencies]
+anyhow = { workspace = true }
+axum = { workspace = true }
+clap = { workspace = true }
+crab-collab = { path = "../../crates/crab-collab" }
+crab-core = { path = "../../crates/crab-core" }
+crab-formats = { path = "../../crates/crab-formats" }
+crab-http = { path = "../../crates/crab-http" }
+mime_guess = { workspace = true }
+pulldown-cmark = { workspace = true }
+regex = { workspace = true }
+rust-embed = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

@@ -24,13 +24,13 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Format
-        run: cargo fmt --check
+        run: cargo fmt --all -- --check
       - name: Clippy
-        run: cargo clippy --locked --all-targets -- -D warnings
+        run: cargo clippy --workspace --locked --all-targets -- -D warnings
       - name: Tests
-        run: cargo test --locked
+        run: cargo test --workspace --locked
       - name: Check web JS syntax
-        run: for f in web/*.js; do node --check "$f"; done
+        run: for f in web-shared/*.js apps/*/web/*.js; do node --check "$f"; done
 
   docker:
     needs: test

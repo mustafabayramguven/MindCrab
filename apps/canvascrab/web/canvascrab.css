@@ -1,0 +1,21 @@
+.crab-switcher {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--outline-variant);
+}
+.crab-switch-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  text-decoration: none;
+  color: var(--on-surface-variant);
+  background: var(--surface-container-high);
+}
+.crab-switch-link svg { width: 16px; height: 16px; fill: currentColor; }
+.crab-switch-link.on { background: var(--primary-container); color: var(--on-primary-container); }
+.canvas-view { flex: 1; position: relative; min-height: 0; }

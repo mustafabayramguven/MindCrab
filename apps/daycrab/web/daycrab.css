@@ -1,0 +1,25 @@
+.crab-switcher {
+  display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 12px;
+  border-top: 1px solid var(--outline-variant);
+}
+.crab-switch-link {
+  display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px;
+  border-radius: 999px; font-size: 12px; text-decoration: none;
+  color: var(--on-surface-variant); background: var(--surface-container-high);
+}
+.crab-switch-link svg { width: 16px; height: 16px; fill: currentColor; }
+.crab-switch-link.on { background: var(--primary-container); color: var(--on-primary-container); }
+.day-wrap { max-width: 820px; margin: 0 auto; padding: 20px; }
+.day-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+.day-list { display: flex; flex-direction: column; gap: 8px; }
+.day-task {
+  display: flex; align-items: center; gap: 12px; padding: 12px 14px;
+  border-radius: 14px; background: var(--surface-container-low);
+}
+.day-task.done { opacity: .6; text-decoration: line-through; }
+.day-task-body { flex: 1; }
+.day-editor {
+  width: 100%; min-height: 62vh; padding: 16px; border-radius: 16px;
+  border: 1px solid var(--outline-variant); background: var(--surface-container-lowest);
+  font-family: var(--mono); font-size: 14px; line-height: 1.6; resize: vertical;
+}

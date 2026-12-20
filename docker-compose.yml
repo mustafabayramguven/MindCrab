@@ -1,27 +1,74 @@
+x-crab-common: &crab-common
+  restart: unless-stopped
+  volumes:
+    # All five apps read/write the same Markdown vault directory.
+    - ./vault:/data/vault
+  environment: &crab-env
+    TZ: Europe/Istanbul
+    CRAB_VAULT: /data/vault
+    CRAB_TOKEN: ${CRAB_TOKEN:-${MINDCRAB_TOKEN:-}}
+    CRAB_COOKIE_SECURE: ${CRAB_COOKIE_SECURE:-false}
+    CRAB_MINDCRAB_URL: ${CRAB_MINDCRAB_URL:-http://localhost:3436}
+    CRAB_INTCRAB_URL: ${CRAB_INTCRAB_URL:-http://localhost:3437}
+    CRAB_DAYCRAB_URL: ${CRAB_DAYCRAB_URL:-http://localhost:3438}
+    CRAB_CANVASCRAB_URL: ${CRAB_CANVASCRAB_URL:-http://localhost:3439}
+    CRAB_DOCSCRAB_URL: ${CRAB_DOCSCRAB_URL:-http://localhost:3440}
+  user: "1000:1000"
+
 services:
   mindcrab:
-    image: ghcr.io/mustafabayramguven/mindcrab:latest
-    # build: .            # or build locally from this repo
+    <<: *crab-common
+    build:
+      context: .
+      args:
+        APP: mindcrab
+        PORT: 3436
     container_name: mindcrab
-    restart: unless-stopped
-    ports:
-      - "3436:3436"
-    volumes:
-      # Your Markdown notes. Point this at an existing Obsidian vault if you like.
-      - ./vault:/data/vault
+    ports: ["3436:3436"]
+
+  intcrab:
+    <<: *crab-common
+    build:
+      context: .
+      args:
+        APP: intcrab
+        PORT: 3437
+    container_name: intcrab
+    ports: ["3437:3437"]
     environment:
-      TZ: Europe/Istanbul
-      # Login token for the web UI / REST API. Leave empty to auto-generate one
-      # (printed in `docker logs mindcrab` and saved in vault/.mindcrab/mindcrab_token).
-      MINDCRAB_TOKEN: ${MINDCRAB_TOKEN:-}
-      # Optional separate token for AI clients (MCP) so you can revoke them independently.
+      <<: *crab-env
       MINDCRAB_MCP_TOKEN: ${MINDCRAB_MCP_TOKEN:-}
-      # MINDCRAB_MCP_READ_ONLY: "true"
-      # Semantic search (optional) — any OpenAI-compatible embeddings API, see README.
+      # MINDCRAB_MEMORY_PROFILE: manual
       # MINDCRAB_EMBED_URL: https://generativelanguage.googleapis.com/v1beta/openai
       # MINDCRAB_EMBED_MODEL: gemini-embedding-001
       # MINDCRAB_EMBED_KEY: ${GEMINI_API_KEY:-}
-      # Set to "true" when served over HTTPS (reverse proxy).
-      MINDCRAB_COOKIE_SECURE: ${MINDCRAB_COOKIE_SECURE:-false}
-    # Match the owner of ./vault on the host (id -u / id -g).
-    user: "1000:1000"
+
+  daycrab:
+    <<: *crab-common
+    build:
+      context: .
+      args:
+        APP: daycrab
+        PORT: 3438
+    container_name: daycrab
+    ports: ["3438:3438"]
+
+  canvascrab:
+    <<: *crab-common
+    build:
+      context: .
+      args:
+        APP: canvascrab
+        PORT: 3439
+    container_name: canvascrab
+    ports: ["3439:3439"]
+
+  docscrab:
+    <<: *crab-common
+    build:
+      context: .
+      args:
+        APP: docscrab
+        PORT: 3440
+    container_name: docscrab
+    ports: ["3440:3440"]

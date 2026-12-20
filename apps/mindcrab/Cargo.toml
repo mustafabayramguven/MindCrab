@@ -1,0 +1,22 @@
+[package]
+name = "mindcrab"
+version = "1.4.0"
+edition = "2024"
+license = "MIT"
+description = "Minimal self-hosted Obsidian-style Markdown note-taking app"
+
+[dependencies]
+anyhow = { workspace = true }
+axum = { workspace = true }
+clap = { workspace = true }
+crab-core = { path = "../../crates/crab-core" }
+crab-http = { path = "../../crates/crab-http" }
+mime_guess = { workspace = true }
+rust-embed = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

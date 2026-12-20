@@ -1,0 +1,18 @@
+.crab-switcher {
+  display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 12px;
+  border-top: 1px solid var(--outline-variant);
+}
+.crab-switch-link {
+  display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px;
+  border-radius: 999px; font-size: 12px; text-decoration: none;
+  color: var(--on-surface-variant); background: var(--surface-container-high);
+}
+.crab-switch-link svg { width: 16px; height: 16px; fill: currentColor; }
+.crab-switch-link.on { background: var(--primary-container); color: var(--on-primary-container); }
+.docs-grid { display: grid; grid-template-columns: 1fr 340px; gap: 16px; flex: 1; min-height: 0; overflow: hidden; padding: 16px; }
+.docs-body { overflow: auto; background: var(--surface-container-lowest); border-radius: 16px; padding: 28px; }
+.docs-side { overflow: auto; display: flex; flex-direction: column; gap: 12px; }
+.docs-card { background: var(--surface-container-low); border-radius: 16px; padding: 14px; display: flex; flex-direction: column; gap: 8px; }
+.docs-card-head { display: flex; align-items: center; justify-content: space-between; }
+.docs-item { padding: 10px; border-radius: 12px; background: var(--surface-container-lowest); }
+@media (max-width: 900px) { .docs-grid { grid-template-columns: 1fr; } }

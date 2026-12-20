@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>MindCrab</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/mindcrab.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <section id="login" class="login" hidden>
+    <form class="login-card" id="login-form">
+      <img src="/icon.svg" alt="" width="72" height="72">
+      <h1 class="display-small">MindCrab</h1>
+      <p class="body-medium muted">Sade, hızlı Markdown not alma uygulaması</p>
+      <label class="text-field">
+        <input id="login-token" type="password" autocomplete="current-password" required placeholder=" ">
+        <span>Erişim token'ı</span>
+      </label>
+      <p id="login-error" class="error-text body-small" hidden></p>
+      <button class="btn filled" type="submit">Giriş yap</button>
+    </form>
+  </section>
+
+  <div id="app" class="app" hidden>
+    <aside class="drawer" id="drawer">
+      <div class="drawer-head">
+        <img src="/icon.svg" alt="" width="30" height="30">
+        <span class="title-large">MindCrab</span>
+      </div>
+      <form class="search-bar" id="search-form">
+        <i data-icon="search"></i>
+        <input id="search-input" type="search" placeholder="Notlarda ara…" aria-label="Ara">
+      </form>
+      <div class="drawer-actions">
+        <button class="btn fab-extended" id="new-note" type="button"><i data-icon="edit_note"></i><span>Yeni not</span></button>
+        <button class="icon-btn tonal" id="new-folder" type="button" title="Yeni klasör"><i data-icon="create_new_folder"></i></button>
+        <button class="icon-btn tonal" id="open-graph" type="button" title="Graph"><i data-icon="hub"></i></button>
+      </div>
+      <div class="drawer-scroll">
+        <div class="section-label label-large">Notlar</div>
+        <ul class="tree" id="tree"></ul>
+        <details class="tags-block" id="tags-block">
+          <summary class="section-label label-large"><span>Etiketler</span><i data-icon="keyboard_arrow_down"></i></summary>
+          <div class="chips" id="tag-list"></div>
+        </details>
+      </div>
+      <div id="app-switcher" class="crab-switcher" hidden></div>
+    </aside>
+
+    <main class="main">
+      <header class="top-bar">
+        <div class="top-title">
+          <div class="crumbs label-medium" id="crumbs"></div>
+          <div class="title-large note-title" id="note-title">MindCrab</div>
+        </div>
+        <span class="save-state label-medium" id="save-state"></span>
+        <div class="segmented" id="mode-switch" role="group">
+          <button type="button" data-mode="edit" title="Düzenle"><i data-icon="edit"></i></button>
+          <button type="button" data-mode="split" title="Bölünmüş" class="on"><i data-icon="vertical_split"></i></button>
+          <button type="button" data-mode="preview" title="Önizleme"><i data-icon="visibility"></i></button>
+        </div>
+        <button class="icon-btn" id="btn-links" type="button" title="Geri bağlantılar"><i data-icon="link"></i></button>
+        <button class="icon-btn" id="btn-history" type="button" title="Geçmiş"><i data-icon="history"></i></button>
+        <button class="icon-btn" id="btn-delete" type="button" title="Sil"><i data-icon="delete"></i></button>
+        <button class="icon-btn" id="logout-btn" type="button" title="Çıkış"><i data-icon="logout"></i></button>
+      </header>
+
+      <section id="note-view" class="mc-panes mode-split">
+        <textarea id="editor" class="mc-editor" placeholder="Markdown yazmaya başla…"></textarea>
+        <article id="preview" class="preview markdown mc-preview"></article>
+      </section>
+      <section id="graph-view" class="graph-view" hidden>
+        <canvas id="graph-canvas"></canvas>
+      </section>
+      <section id="list-view" class="mc-list" hidden></section>
+      <aside id="side-panel" class="mc-side" hidden></aside>
+    </main>
+  </div>
+</body>
+</html>

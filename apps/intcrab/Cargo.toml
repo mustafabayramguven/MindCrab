@@ -1,0 +1,32 @@
+[package]
+name = "intcrab"
+version = "1.4.0"
+edition = "2024"
+license = "MIT"
+description = "AI memory, MCP server, review queue, activity log, hooks and semantic search for MindCrab vaults"
+
+[dependencies]
+anyhow = { workspace = true }
+axum = { workspace = true }
+chrono = { workspace = true }
+clap = { workspace = true }
+crab-collab = { path = "../../crates/crab-collab" }
+crab-core = { path = "../../crates/crab-core" }
+crab-formats = { path = "../../crates/crab-formats" }
+crab-http = { path = "../../crates/crab-http" }
+crab-tasks = { path = "../../crates/crab-tasks" }
+getrandom = { workspace = true }
+hex = { workspace = true }
+regex = { workspace = true }
+rusqlite = { workspace = true }
+rust-embed = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+ureq = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
