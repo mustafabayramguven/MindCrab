@@ -71,6 +71,19 @@ impl IndexHook for IntHook {
             CREATE INDEX IF NOT EXISTS tasks_path ON tasks(path);
             CREATE INDEX IF NOT EXISTS tasks_due ON tasks(done, due, scheduled);",
         )?;
+        // Indexes from before the calendar (1.3 and older) lack the time and subtask columns.
+        let cols: Vec<String> = conn
+            .prepare("PRAGMA table_info(tasks)")?
+            .query_map([], |r| r.get(1))?
+            .collect::<rusqlite::Result<_>>()?;
+        for col in ["start_time", "end_time"] {
+            if !cols.iter().any(|c| c == col) {
+                conn.execute(&format!("ALTER TABLE tasks ADD COLUMN {col} TEXT"), [])?;
+            }
+        }
+        if !cols.iter().any(|c| c == "parent") {
+            conn.execute("ALTER TABLE tasks ADD COLUMN parent INTEGER", [])?;
+        }
         Ok(())
     }
 
@@ -534,4 +547,255 @@ fn in_folder(p: &str, folder: Option<&str>) -> bool {
     };
     p.to_lowercase()
         .starts_with(&format!("{}/", f.to_lowercase()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app() -> (tempfile::TempDir, App) {
+        let d = tempfile::tempdir().unwrap();
+        let a = App::open(d.path(), None, Settings::default()).unwrap();
+        (d, a)
+    }
+
+    #[test]
+    fn chunk_vectors_follow_their_text() {
+        let (_d, a) = app();
+        a.chunking.store(true, Ordering::Relaxed);
+        let mut i = a.idx();
+        let section = |n: usize| {
+            let sentence = format!("Section {n} text. ");
+            format!("## S{n}\n\n{}", sentence.repeat(30))
+        };
+        let body = (0..4).map(section).collect::<Vec<_>>().join("\n\n");
+        i.upsert("a.md", &body, 1, 1, "t").unwrap();
+        // Fake vectors: [index at embedding time].
+        let rows: Vec<_> = i
+            .pending_chunks(100)
+            .unwrap()
+            .into_iter()
+            .map(|(p, n, h, _)| (p, n, h, vec![n as f32]))
+            .collect();
+        assert_eq!(rows.len(), 4);
+        i.store_vectors(&rows).unwrap();
+        assert_eq!(
+            i.rechunk_missing().unwrap(),
+            1,
+            "first run checks every note"
+        );
+        assert_eq!(i.rechunk_missing().unwrap(), 0);
+        assert_eq!(
+            i.load_vectors().unwrap().len(),
+            4,
+            "re-chunking keeps vectors"
+        );
+
+        // A new section at the top shifts every chunk down; their vectors move along.
+        let shifted = format!("## New\n\nFresh text.\n\n{body}");
+        i.upsert("a.md", &shifted, 1, 2, "t").unwrap();
+        let pending = i.pending_chunks(100).unwrap();
+        assert_eq!(pending.len(), 1, "only the new chunk needs a vector");
+        assert_eq!(pending[0].1, 0);
+        let vecs = i.load_vectors().unwrap();
+        assert_eq!(vecs.len(), 4);
+        assert!(vecs.iter().all(|(_, n, v)| *v == vec![(*n - 1) as f32]));
+
+        // A chunk the API rejects is skipped: not pending, not searched — until it changes.
+        let p = &pending[0];
+        i.store_vectors(&[(p.0.clone(), p.1, p.2.clone(), Vec::new())])
+            .unwrap();
+        assert!(i.pending_chunks(100).unwrap().is_empty());
+        assert_eq!(i.load_vectors().unwrap().len(), 4);
+        assert_eq!(i.embed_stats().unwrap(), (5, 5));
+        let edited = shifted.replace("Fresh text.", "Fresher text.");
+        i.upsert("a.md", &edited, 1, 3, "t").unwrap();
+        assert_eq!(i.pending_chunks(100).unwrap().len(), 1);
+
+        // Without an embedder only the waiting chunk goes; embedded ones stay.
+        assert_eq!(i.drop_pending_chunks().unwrap(), 1);
+        assert_eq!(i.embed_stats().unwrap(), (4, 4));
+        // Edited while semantic search is off: chunks aren't updated…
+        a.chunking.store(false, Ordering::Relaxed);
+        let edited = edited.replace("Section 3 text.", "Section three.");
+        i.upsert("a.md", &edited, 1, 4, "t").unwrap();
+        assert_eq!(i.embed_stats().unwrap(), (4, 4));
+        // …so turning it back on re-chunks every note, keeping what still matches.
+        a.chunking.store(true, Ordering::Relaxed);
+        assert_eq!(i.rechunk_missing().unwrap(), 1);
+        let pending: Vec<i64> = i
+            .pending_chunks(100)
+            .unwrap()
+            .into_iter()
+            .map(|p| p.1)
+            .collect();
+        assert_eq!(pending, vec![0, 4]);
+        assert_eq!(i.load_vectors().unwrap().len(), 3);
+        assert_eq!(i.rechunk_missing().unwrap(), 0);
+    }
+
+    #[test]
+    fn memory_cleanup() {
+        let (_d, a) = app();
+        a.remember("Oracle sunucusu 1 GB RAM", Some("Sunucular"), &[], "mcp:a")
+            .unwrap();
+        a.remember(
+            "Oracle sunucusunda 1 GB RAM var",
+            Some("Sunucular"),
+            &[],
+            "mcp:b",
+        )
+        .unwrap();
+        let r = a.memory_review(None).unwrap();
+        assert_eq!(r["duplicates"].as_array().unwrap().len(), 1);
+        let dup = &r["duplicates"][0]["b"];
+        a.remove_line(
+            dup["path"].as_str().unwrap(),
+            dup["line"].as_u64().unwrap() as usize,
+            dup["raw"].as_str().unwrap(),
+            "web",
+        )
+        .unwrap();
+        assert_eq!(a.memory_review(None).unwrap()["facts"], 1);
+    }
+
+    #[test]
+    fn old_task_tables_get_calendar_columns() {
+        let d = tempfile::tempdir().unwrap();
+        let data = d.path().join(".mindcrab");
+        std::fs::create_dir_all(&data).unwrap();
+        {
+            let c = Connection::open(data.join("index.db")).unwrap();
+            c.execute_batch(
+                "CREATE TABLE tasks(path TEXT NOT NULL, line INTEGER NOT NULL, text TEXT NOT NULL,
+                    raw TEXT NOT NULL, done INTEGER NOT NULL, due TEXT, scheduled TEXT,
+                    done_date TEXT, priority INTEGER NOT NULL);",
+            )
+            .unwrap();
+        }
+        let a = App::open(d.path(), None, Settings::default()).unwrap();
+        let cols: Vec<String> = a
+            .idx()
+            .conn
+            .prepare("PRAGMA table_info(tasks)")
+            .unwrap()
+            .query_map([], |r| r.get(1))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        for c in ["start_time", "end_time", "parent"] {
+            assert!(cols.iter().any(|x| x == c), "{c}");
+        }
+    }
+
+    #[test]
+    fn remember_and_daily() {
+        let (_d, a) = app();
+        let r = a
+            .remember(
+                "Kahveyi şekersiz içer",
+                Some("Tercihler"),
+                &["yemek".into()],
+                "mcp:claude",
+            )
+            .unwrap();
+        assert_eq!(r.path, "Memory/Tercihler.md");
+        let c = a.read_note(&r.path).unwrap().content;
+        assert!(c.contains("- Kahveyi şekersiz içer #yemek — _"), "{c}");
+        assert!(c.contains(", claude_"));
+        assert_eq!(a.idx().search("sekersiz", 5).unwrap().len(), 1);
+        let d = a.ensure_daily(Some("2026-01-02"), "t").unwrap();
+        assert_eq!(d, "Journal/2026-01-02.md");
+        assert!(a.ensure_daily(Some("2026-13-02"), "t").is_err());
+    }
+
+    #[test]
+    fn rename_keeps_vectors() {
+        let (_d, a) = app();
+        a.chunking.store(true, Ordering::Relaxed);
+        a.write_note("Old.md", "# Başlık\n\nsome text\n\nmore text", None, "t")
+            .unwrap();
+        let rows: Vec<_> = a
+            .idx()
+            .pending_chunks(100)
+            .unwrap()
+            .into_iter()
+            .map(|(p, i, h, _)| (p, i, h, vec![1.0f32, 0.0]))
+            .collect();
+        assert!(!rows.is_empty());
+        a.idx().store_vectors(&rows).unwrap();
+        a.rename_note("Old.md", "dir/New.md", "t").unwrap();
+        let n = rows.len() as i64;
+        assert_eq!(a.idx().embed_stats().unwrap(), (n, n));
+        assert!(
+            a.idx()
+                .load_vectors()
+                .unwrap()
+                .iter()
+                .all(|(p, _, _)| p == "dir/New.md")
+        );
+        assert!(a.idx().title_mtime_tags("Old.md").unwrap().is_none());
+        assert_eq!(
+            a.idx().title_mtime_tags("dir/New.md").unwrap().unwrap().0,
+            "Başlık"
+        );
+        assert_eq!(a.idx().search("some", 5).unwrap()[0].path, "dir/New.md");
+        assert_eq!(a.idx().revisions("dir/New.md").unwrap().len(), 0);
+    }
+
+    #[test]
+    fn semantic_filters_apply_before_the_cut() {
+        let (_d, a) = app();
+        a.chunking.store(true, Ordering::Relaxed);
+        a.write_note("A/x.md", "alpha", None, "t").unwrap();
+        a.write_note("b/y.md", "beta #rare", None, "t").unwrap();
+        a.write_note("c/z.md", "gamma #rare/sub", None, "t")
+            .unwrap();
+        let rows: Vec<_> = a
+            .idx()
+            .pending_chunks(100)
+            .unwrap()
+            .into_iter()
+            .map(|(p, i, h, _)| {
+                let v = if p == "A/x.md" {
+                    vec![1.0f32, 0.0]
+                } else {
+                    vec![0.6, 0.8]
+                };
+                (p, i, h, v)
+            })
+            .collect();
+        a.idx().store_vectors(&rows).unwrap();
+        let q = [1.0f32, 0.0];
+        assert_eq!(
+            a.nearest(&q, None, 1, 0.0, &|_| true).unwrap()[0].0,
+            "A/x.md"
+        );
+        // The best hit overall is outside the folder; the filter must not leave nothing.
+        let in_b = a
+            .nearest(&q, None, 1, RELATIVE_CUTOFF, &|p| in_folder(p, Some("B")))
+            .unwrap();
+        assert_eq!(in_b.len(), 1);
+        assert_eq!(in_b[0].0, "b/y.md");
+
+        let tagged = |t: &[&str]| {
+            let tags: Vec<String> = t.iter().map(|s| s.to_string()).collect();
+            let mut v: Vec<String> = a
+                .idx()
+                .paths_with_tags(&tags)
+                .unwrap()
+                .into_iter()
+                .collect();
+            v.sort();
+            v
+        };
+        assert_eq!(tagged(&["rare"]), ["b/y.md", "c/z.md"]);
+        assert_eq!(tagged(&["rare/sub"]), ["c/z.md"]);
+        assert!(tagged(&["rar"]).is_empty());
+
+        assert!(in_folder("Notes/a.md", Some("notes")));
+        assert!(!in_folder("Notesx/a.md", Some("Notes")));
+        assert!(!in_folder("Notes", Some("Notes")));
+        assert!(in_folder("x.md", None) && in_folder("x.md", Some("")));
+    }
 }

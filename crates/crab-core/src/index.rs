@@ -400,11 +400,15 @@ impl Index {
              SELECT ?2,title,hash,size,mtime,frontmatter,content,private FROM notes WHERE path=?1",
             params![from, to],
         )?;
-        tx.execute("DELETE FROM notes_fts WHERE path=?1", [from])?;
-        tx.execute("DELETE FROM notes WHERE path=?1", [from])?;
+        // Before the old row goes: rows that cascade from `notes` (embedding chunks) must
+        // be moved to the new path first, or they are deleted with it.
         if let Some(h) = &self.hook {
             h.on_move(&tx, from, p)?;
         }
+        tx.execute("DELETE FROM notes_fts WHERE path=?1", [from])?;
+        tx.execute("DELETE FROM notes WHERE path=?1", [from])?;
+        // Forced so everything derived from the path is rebuilt; chunks whose text did not
+        // change keep their vectors.
         Self::apply(&tx, p, source, true, self.hook.as_deref())?;
         tx.commit()?;
         self.after_apply(true, true);

@@ -23,7 +23,9 @@ RUN apk add --no-cache ca-certificates tzdata \
     && mkdir -p /data/vault && chown -R crab:crab /data
 COPY --from=build /usr/local/bin/crab-app /usr/local/bin/crab-app
 USER crab
-ENV CRAB_VAULT=/data/vault \
+# MINDCRAB_* for the full app, CRAB_* for the feature apps.
+ENV MINDCRAB_VAULT=/data/vault \
+    CRAB_VAULT=/data/vault \
     PORT=${PORT}
 EXPOSE ${PORT}
 VOLUME ["/data/vault"]

@@ -12,10 +12,10 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  IMAGE: ghcr.io/${{ github.repository_owner }}/mindcrab
 
 jobs:
-  test:
+  # Whole-workspace checks that only make sense once: formatting, lints, JS syntax.
+  lint:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -27,15 +27,49 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Clippy
         run: cargo clippy --workspace --locked --all-targets -- -D warnings
-      - name: Tests
-        run: cargo test --workspace --locked
       - name: Check web JS syntax
         run: for f in web-shared/*.js apps/*/web/*.js; do node --check "$f"; done
 
+  # One job per app (and one for the shared crates), so a calendar change shows up
+  # as DayCrab's result and each app is proven to build on its own.
+  test:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [crates, mindcrab, intcrab, daycrab, canvascrab, docscrab]
+    name: test (${{ matrix.package }})
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.package }}
+      - name: Tests
+        run: |
+          if [ "${{ matrix.package }}" = crates ]; then
+            cargo test --locked -p crab-core -p crab-http -p crab-tasks -p crab-formats -p crab-collab
+          else
+            cargo test --locked -p "${{ matrix.package }}"
+            cargo build --locked -p "${{ matrix.package }}"
+          fi
+
+  # One image per app. ghcr.io/<owner>/mindcrab stays the full app (MCP included), so
+  # `docker compose pull` on an existing server keeps every feature.
   docker:
-    needs: test
+    needs: [lint, test]
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { app: mindcrab, port: 3436 }
+          - { app: intcrab, port: 3437 }
+          - { app: daycrab, port: 3438 }
+          - { app: canvascrab, port: 3439 }
+          - { app: docscrab, port: 3440 }
+    name: docker (${{ matrix.app }})
     permissions:
       contents: read
       packages: write
@@ -50,7 +84,7 @@ jobs:
       - id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
-          images: ${{ env.IMAGE }}
+          images: ghcr.io/${{ github.repository_owner }}/${{ matrix.app }}
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=semver,pattern={{version}}
@@ -59,12 +93,15 @@ jobs:
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
+          build-args: |
+            APP=${{ matrix.app }}
+            PORT=${{ matrix.port }}
           platforms: linux/amd64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=${{ matrix.app }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.app }}
 
   android:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -74,7 +111,7 @@ jobs:
       contents: write
 
   release:
-    needs: [test, android]
+    needs: [lint, test, android]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     permissions:
@@ -88,10 +125,12 @@ jobs:
       - name: Build static binary
         run: |
           sudo apt-get update && sudo apt-get install -y musl-tools
-          cargo build --release --locked --target x86_64-unknown-linux-musl
           mkdir dist
-          cp target/x86_64-unknown-linux-musl/release/mindcrab dist/mindcrab-x86_64-linux
-          strip dist/mindcrab-x86_64-linux
+          for app in mindcrab intcrab daycrab canvascrab docscrab; do
+            cargo build --release --locked --target x86_64-unknown-linux-musl -p "$app"
+            cp "target/x86_64-unknown-linux-musl/release/$app" "dist/$app-x86_64-linux"
+            strip "dist/$app-x86_64-linux"
+          done
       - uses: actions/download-artifact@v4
         with:
           name: mindcrab-android
