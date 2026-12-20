@@ -323,7 +323,7 @@ mod tests {
         let u = authorize_url(&c, "https://n.example/callback/youtube", "st");
         assert!(u.starts_with(AUTH));
         assert!(u.contains("access_type=offline"));
-        assert!(u.contains("redirect_uri=https%3A%2F%2Fn.example%2Fsocial%2Fcallback%2Fyoutube"));
+        assert!(u.contains("redirect_uri=https%3A%2F%2Fn.example%2Fcallback%2Fyoutube"));
         assert!(u.contains("yt-analytics.readonly"));
     }
 }
