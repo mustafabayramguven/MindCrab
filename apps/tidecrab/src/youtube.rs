@@ -57,7 +57,7 @@ pub fn exchange(h: &Http, c: &Creds, code: &str, redirect: &str) -> Result<Token
     let mut t = token_from(&v)?;
     if t.refresh.is_none() {
         bail!(
-            "Google gave no refresh token; remove MindCrab's access in your Google account and connect again"
+            "Google gave no refresh token; remove TideCrab's access in your Google account and connect again"
         );
     }
     if let Ok(ch) = h.get(
@@ -320,10 +320,10 @@ mod tests {
             id: "id.apps".into(),
             secret: "s".into(),
         };
-        let u = authorize_url(&c, "https://n.example/social/callback/youtube", "st");
+        let u = authorize_url(&c, "https://n.example/callback/youtube", "st");
         assert!(u.starts_with(AUTH));
         assert!(u.contains("access_type=offline"));
-        assert!(u.contains("redirect_uri=https%3A%2F%2Fn.example%2Fsocial%2Fcallback%2Fyoutube"));
+        assert!(u.contains("redirect_uri=https%3A%2F%2Fn.example%2Fcallback%2Fyoutube"));
         assert!(u.contains("yt-analytics.readonly"));
     }
 }

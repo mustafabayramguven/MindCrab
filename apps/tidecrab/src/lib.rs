@@ -1,11 +1,12 @@
-//! Social stats: pulls channel and video numbers from the official YouTube,
-//! Instagram and TikTok APIs on a schedule and writes them into smart tables
+//! TideCrab: pulls channel and video numbers from the official YouTube, Instagram
+//! and TikTok APIs on a schedule and writes them into MindCrab smart tables
 //! (`Sosyal/Videolar.md`, `Sosyal/Hesaplar.md`, `Sosyal/Geçmiş.md` by default).
 //!
-//! Everything runs on one small background thread with the blocking `ureq`
-//! client MindCrab already ships, so idle cost is a sleeping thread and a few KB.
+//! A separate, optional app: it writes to a MindCrab server through MindCrab's MCP
+//! endpoint with a connection key (see [`sink::MindCrab`]), or into a vault folder.
+//! Everything runs on one small background thread with the blocking `ureq` client.
 //! Credentials come from the environment; OAuth tokens live in
-//! `<data>/social_tokens.json` (mode 0600), never in the vault.
+//! `<data>/social_tokens.json` (mode 0600), never in notes.
 
 mod http;
 mod instagram;
@@ -14,12 +15,14 @@ mod tiktok;
 mod tokens;
 mod youtube;
 
-pub mod api;
+pub mod sink;
+pub mod web;
 
 use anyhow::{Result, anyhow, bail};
-use crab_core::App;
 use serde::Serialize;
+use sink::Sink;
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -101,28 +104,28 @@ fn creds(id: &str, secret: &str) -> Option<Creds> {
 
 impl Config {
     pub fn from_env() -> Config {
-        let minutes = env("MINDCRAB_SOCIAL_INTERVAL")
+        let minutes = env("TIDECRAB_INTERVAL")
             .and_then(|v| v.parse::<u64>().ok())
             .unwrap_or(360)
             .clamp(15, 7 * 24 * 60);
         Config {
-            dir: env("MINDCRAB_SOCIAL_DIR")
+            dir: env("TIDECRAB_DIR")
                 .unwrap_or_else(|| "Sosyal".into())
                 .trim_matches('/')
                 .to_string(),
             interval: Duration::from_secs(minutes * 60),
-            max_items: env("MINDCRAB_SOCIAL_MAX_ITEMS")
+            max_items: env("TIDECRAB_MAX_ITEMS")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(200usize)
                 .clamp(1, 1000),
-            public_url: env("MINDCRAB_PUBLIC_URL").map(|u| u.trim_end_matches('/').to_string()),
-            youtube: creds("MINDCRAB_YT_CLIENT_ID", "MINDCRAB_YT_CLIENT_SECRET"),
-            instagram: creds("MINDCRAB_IG_APP_ID", "MINDCRAB_IG_APP_SECRET"),
+            public_url: env("TIDECRAB_PUBLIC_URL").map(|u| u.trim_end_matches('/').to_string()),
+            youtube: creds("TIDECRAB_YT_CLIENT_ID", "TIDECRAB_YT_CLIENT_SECRET"),
+            instagram: creds("TIDECRAB_IG_APP_ID", "TIDECRAB_IG_APP_SECRET"),
             tiktok: creds(
-                "MINDCRAB_TIKTOK_CLIENT_KEY",
-                "MINDCRAB_TIKTOK_CLIENT_SECRET",
+                "TIDECRAB_TIKTOK_CLIENT_KEY",
+                "TIDECRAB_TIKTOK_CLIENT_SECRET",
             ),
-            instagram_token: env("MINDCRAB_IG_TOKEN"),
+            instagram_token: env("TIDECRAB_IG_TOKEN"),
         }
     }
 
@@ -203,7 +206,7 @@ struct Pending {
 
 pub struct Social {
     pub cfg: Config,
-    app: Arc<App>,
+    sink: Arc<dyn Sink>,
     http: http::Http,
     tokens: tokens::Store,
     pending: Mutex<Vec<Pending>>,
@@ -225,8 +228,10 @@ pub fn today() -> String {
 }
 
 impl Social {
-    pub fn new(app: Arc<App>, cfg: Config) -> Result<Arc<Social>> {
-        let tokens = tokens::Store::open(app.data_dir.join("social_tokens.json"))?;
+    /// `data` holds the OAuth tokens; `sink` is where the notes go.
+    pub fn new(sink: Arc<dyn Sink>, data: &Path, cfg: Config) -> Result<Arc<Social>> {
+        std::fs::create_dir_all(data)?;
+        let tokens = tokens::Store::open(data.join("social_tokens.json"))?;
         if let Some(t) = &cfg.instagram_token
             && tokens.get(Platform::Instagram).is_none()
         {
@@ -234,7 +239,7 @@ impl Social {
         }
         Ok(Arc::new(Social {
             cfg,
-            app,
+            sink,
             http: http::Http::new(),
             tokens,
             pending: Mutex::new(Vec::new()),
@@ -248,7 +253,7 @@ impl Social {
     pub fn spawn(self: &Arc<Self>) {
         let me = self.clone();
         std::thread::Builder::new()
-            .name("social".into())
+            .name("tidecrab".into())
             .stack_size(512 * 1024)
             .spawn(move || {
                 me.sleep(Duration::from_secs(20));
@@ -259,9 +264,10 @@ impl Social {
             })
             .expect("spawn social thread");
         tracing::info!(
-            "social stats: every {} min into {}/",
+            "tidecrab: every {} min into {}/ on {}",
             self.cfg.interval.as_secs() / 60,
-            self.cfg.dir
+            self.cfg.dir,
+            self.sink.describe()
         );
     }
 
@@ -302,6 +308,7 @@ impl Social {
             );
         }
         serde_json::json!({
+            "target": self.sink.describe(),
             "dir": self.cfg.dir,
             "interval_minutes": self.cfg.interval.as_secs() / 60,
             "platforms": out,
@@ -328,13 +335,13 @@ impl Social {
                     s.warnings = snap.notes.clone();
                     s.items = snap.videos.len();
                     for n in &snap.notes {
-                        tracing::warn!("social {}: {n}", p.key());
+                        tracing::warn!("{}: {n}", p.key());
                     }
                     snaps.push(snap);
                 }
                 Err(e) => {
                     let msg = format!("{e:#}");
-                    tracing::warn!("social {}: {msg}", p.key());
+                    tracing::warn!("{}: {msg}", p.key());
                     s.error = Some(msg);
                 }
             }
@@ -342,8 +349,8 @@ impl Social {
         if snaps.is_empty() {
             return;
         }
-        if let Err(e) = sheet::write(&self.app, &self.cfg.dir, &snaps) {
-            tracing::warn!("social: writing notes failed: {e:#}");
+        if let Err(e) = sheet::write(self.sink.as_ref(), &self.cfg.dir, &snaps) {
+            tracing::warn!(" writing notes failed: {e:#}");
             let mut st = self.status.lock().unwrap();
             for s in &snaps {
                 st.entry(s.platform).or_default().error = Some(format!("notes not written: {e:#}"));
@@ -394,7 +401,7 @@ impl Social {
                 match instagram::refresh(&self.http, &tok.access) {
                     Ok(t) => t,
                     Err(e) if tok.expires_at.is_none_or(|x| x > now) => {
-                        tracing::warn!("social instagram: token refresh failed: {e:#}");
+                        tracing::warn!("instagram: token refresh failed: {e:#}");
                         return Ok(tok);
                     }
                     Err(e) => return Err(e),
@@ -418,12 +425,12 @@ impl Social {
     pub fn authorize_url(&self, p: Platform, base: &str) -> Result<String> {
         let creds = self.cfg.creds(p).ok_or_else(|| {
             anyhow!(
-                "{} app credentials are not set (see docs/sosyal.md)",
+                "{} app credentials are not set (see docs/tidecrab.md)",
                 p.label()
             )
         })?;
         let base = self.cfg.public_url.as_deref().unwrap_or(base);
-        let redirect = format!("{}/social/callback/{}", base.trim_end_matches('/'), p.key());
+        let redirect = format!("{}/callback/{}", base.trim_end_matches('/'), p.key());
         let mut buf = [0u8; 18];
         getrandom::fill(&mut buf).map_err(|e| anyhow!("random: {e}"))?;
         let state = hex::encode(buf);
@@ -460,7 +467,7 @@ impl Social {
                             state.as_bytes(),
                         ))
                 })
-                .ok_or_else(|| anyhow!("unknown or expired login; start again from MindCrab"))?;
+                .ok_or_else(|| anyhow!("unknown or expired login; start again from TideCrab"))?;
             pend.remove(i)
         };
         let creds = self

@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # ---- build: static musl binary for any sub-application ------------------------
-# Usage: docker build --build-arg APP=mindcrab|intcrab|daycrab|canvascrab|docscrab .
+# Usage: docker build --build-arg APP=mindcrab|intcrab|daycrab|canvascrab|docscrab|tidecrab .
 FROM rust:1-alpine AS build
 ARG APP=mindcrab
 RUN apk add --no-cache musl-dev
