@@ -62,5 +62,8 @@ suspend fun <T> io(fallback: T, block: () -> T): T = withContext(Dispatchers.IO)
 
 fun TaskItem.ref(): TaskRef = TaskRef(path = path, line = line, raw = raw)
 
-/** A key that stays the same while a task's line moves (widgets, list keys). */
+/** One row on screen: unique per line, for list keys and widget item ids. */
+fun TaskItem.rowKey(): String = "$path#$line"
+
+/** A key that stays the same while a task's line moves (the widget flash, folding). */
 fun TaskItem.key(): String = "$path#$text#${parentLine ?: 0u}"

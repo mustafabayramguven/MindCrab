@@ -187,6 +187,49 @@ pub struct MindCrab {
     sync_lock: Mutex<()>,
     /// False: changes only go on the device and into the queue (see `set_send_now`).
     send_now: std::sync::atomic::AtomicBool,
+    /// One change at a time, from reading a note to saving it. Widget taps run in
+    /// parallel; without this the second save overwrote the first tick.
+    writes: Mutex<()>,
+}
+
+thread_local! {
+    static WRITE_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Held for the whole of a change; a change that calls another one (a repeating task
+/// adding its next copy) reuses the lock it already holds.
+pub(crate) struct WriteGuard<'a>(#[allow(dead_code)] Option<std::sync::MutexGuard<'a, ()>>);
+
+impl Drop for WriteGuard<'_> {
+    fn drop(&mut self) {
+        WRITE_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+    }
+}
+
+impl MindCrab {
+    pub(crate) fn write_guard(&self) -> WriteGuard<'_> {
+        let nested = WRITE_DEPTH.with(|d| {
+            let n = d.get();
+            d.set(n + 1);
+            n > 0
+        });
+        if nested {
+            WriteGuard(None)
+        } else {
+            WriteGuard(Some(self.writes.lock().unwrap_or_else(|e| e.into_inner())))
+        }
+    }
+}
+
+/// The task line a queued call points at: the body itself (edit, delete) or its parent
+/// (a new subtask).
+fn target_of(body: &serde_json::Value) -> Option<&serde_json::Value> {
+    let has = |v: &serde_json::Value| v.get("line").is_some() && v.get("raw").is_some();
+    if has(body) {
+        Some(body)
+    } else {
+        body.get("parent").filter(|p| has(p))
+    }
 }
 
 fn now() -> i64 {
@@ -394,11 +437,62 @@ impl MindCrab {
             let next = self.state.lock().unwrap().pending.first().cloned();
             let Some(op) = next else { break };
             let result = match &op {
-                Pending::Toggle { path, line, raw } => client.toggle_task(path, *line, raw),
+                Pending::Toggle { path, line, raw } => match client.toggle_task(path, *line, raw) {
+                    // The server's copy has other line numbers (a daily note it made from
+                    // its template, an edit elsewhere): find the same line there once.
+                    Err(CoreError::Conflict { .. }) | Err(CoreError::NotFound { .. }) => {
+                        let retry = client.note(path).ok().and_then(|n| {
+                            tasks::relocate(&n.content, *line as usize, raw, "").filter(|(_, r)| {
+                                r.trim_end_matches('\r') == raw.trim_end_matches('\r')
+                            })
+                        });
+                        match retry {
+                            Some((l, r)) => client.toggle_task(path, l as u32, &r),
+                            None => Err(CoreError::Conflict {
+                                msg: "changed".into(),
+                            }),
+                        }
+                    }
+                    other => other,
+                },
                 Pending::Create { path, content } => {
                     self.create_remote(client, path, content).map(|_| ())
                 }
-                Pending::Api { endpoint, body, .. } => client.task_call(endpoint, body),
+                Pending::Api {
+                    endpoint,
+                    body,
+                    path,
+                } => match client.task_call(endpoint, body) {
+                    // Same as a toggle: an edit or delete aimed at a line that moved on
+                    // the server is sent again once, at the line where the server has it.
+                    Err(CoreError::Conflict { .. }) | Err(CoreError::NotFound { .. })
+                        if target_of(body).is_some() =>
+                    {
+                        let t = target_of(body).unwrap_or(body);
+                        let raw = t["raw"].as_str().unwrap_or("").to_string();
+                        let line = t["line"].as_u64().unwrap_or(0) as usize;
+                        let found = client.note(path).ok().and_then(|n| {
+                            tasks::relocate(&n.content, line, &raw, "").filter(|(_, r)| {
+                                r.trim_end_matches('\r') == raw.trim_end_matches('\r')
+                            })
+                        });
+                        match found {
+                            Some((l, _)) if l != line => {
+                                let mut b = body.clone();
+                                if b.get("parent").is_some_and(|p| p.get("line").is_some()) {
+                                    b["parent"]["line"] = serde_json::json!(l);
+                                } else {
+                                    b["line"] = serde_json::json!(l);
+                                }
+                                client.task_call(endpoint, &b)
+                            }
+                            _ => Err(CoreError::Conflict {
+                                msg: "changed".into(),
+                            }),
+                        }
+                    }
+                    other => other,
+                },
             };
             match result {
                 Err(e) if e.is_network() || matches!(e, CoreError::Unauthorized) => return Err(e),
@@ -468,6 +562,7 @@ impl MindCrab {
         Ok(Arc::new(MindCrab {
             store,
             state: Mutex::new(state),
+            writes: Mutex::new(()),
             sync_lock: Mutex::new(()),
             send_now: std::sync::atomic::AtomicBool::new(true),
         }))
@@ -476,7 +571,8 @@ impl MindCrab {
     /// With `false`, adding, editing and deleting tasks never wait on the network: the
     /// app sends the queue in the background with `flush_pending`. Default `true`.
     pub fn set_send_now(&self, on: bool) {
-        self.send_now.store(on, std::sync::atomic::Ordering::Relaxed);
+        self.send_now
+            .store(on, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub fn status(&self) -> CoreStatus {
@@ -856,6 +952,7 @@ impl MindCrab {
         raw: String,
         today: String,
     ) -> Result<bool, CoreError> {
+        let _w = self.write_guard();
         let content = self.store.read_note(&path)?;
         let new = tasks::toggle(&content, line as usize, &raw, &today).ok_or_else(changed)?;
         {
@@ -874,6 +971,7 @@ impl MindCrab {
     /// Adds a task to the daily note of `draft.date` (else `today`) under "Tasks", as
     /// the server does: on the device at once, on the server now or on the next sync.
     pub fn add_task(&self, draft: TaskDraft, today: String) -> Result<EditResult, CoreError> {
+        let _w = self.write_guard();
         let d = check_draft(&draft)?;
         let date = draft
             .date
@@ -915,6 +1013,7 @@ impl MindCrab {
 
     /// Adds a subtask under `parent`, after its last subtask, one level deeper.
     pub fn add_subtask(&self, parent: TaskRef, draft: TaskDraft) -> Result<EditResult, CoreError> {
+        let _w = self.write_guard();
         let d = check_draft(&draft)?;
         let line = tasks::new_line(
             &d.text,
@@ -952,6 +1051,7 @@ impl MindCrab {
         change: TaskChange,
         today: String,
     ) -> Result<EditResult, CoreError> {
+        let _w = self.write_guard();
         if change.text.as_deref().is_some_and(|t| t.trim().is_empty()) {
             return Err(bad("task text must not be empty"));
         }
@@ -999,6 +1099,7 @@ impl MindCrab {
 
     /// Removes a task, with its subtasks when `with_subtasks`.
     pub fn delete_task(&self, task: TaskRef, with_subtasks: bool) -> Result<EditResult, CoreError> {
+        let _w = self.write_guard();
         let content = self.store.read_note(&task.path)?;
         let new = tasks::delete(&content, task.line as usize, &task.raw, with_subtasks)
             .ok_or_else(changed)?;
@@ -1082,6 +1183,7 @@ impl MindCrab {
     /// Saves shared text as a new note `Inbox/<title>.md`: on the server now if it can
     /// be reached, otherwise on the next sync.
     pub fn capture(&self, title: String, text: String) -> Result<CaptureResult, CoreError> {
+        let _w = self.write_guard();
         let name = clean_name(&title);
         let path = format!("Inbox/{name}.md");
         let content = format!("# {}\n\n{}\n", title.trim(), text.trim());

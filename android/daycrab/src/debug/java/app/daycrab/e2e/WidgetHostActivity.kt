@@ -64,7 +64,10 @@ class WidgetHostActivity : Activity() {
             Log.i("DayCrabE2E", "widget $name id=$id")
             if (name == "big" && Prefs.bigTask(this, id) == null) {
                 // A launcher would open the picker; the test picks the first big task.
-                val first = runBlocking { io(emptyList()) { Core.get(this@WidgetHostActivity).projects(false) } }.firstOrNull()
+                val pick = intent.getStringExtra("pick")
+                val cands = runBlocking { io(emptyList()) { Core.get(this@WidgetHostActivity).projects(false) } }
+                Log.i("DayCrabE2E", "big task candidates: ${cands.map { it.text }}")
+                val first = cands.firstOrNull { pick == null || it.text.contains(pick) || it.path.contains(pick) } ?: cands.firstOrNull()
                 if (first != null) Prefs.setBigTask(this, id, first.path, first.line, first.text)
                 runBlocking { WidgetUpdater.updateAll(this@WidgetHostActivity) }
             }

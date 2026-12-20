@@ -120,6 +120,36 @@ fn strip_suffix_any<'a>(word: &'a str, base: &str) -> Option<&'a str> {
     ok.then_some(rest)
 }
 
+/// A unit after a number: "1.5 kg", "1-2 saat", "3/4 sayfa".
+fn unit_word(w: &str) -> bool {
+    [
+        "kg", "kilo", "gr", "gram", "g", "lt", "litre", "ml", "km", "m", "cm", "metre", "saat",
+        "sa", "dk", "dakika", "sn", "saniye", "gun", "hafta", "ay", "yil", "sayfa", "bolum",
+        "tane", "adet", "kez", "defa", "set", "tekrar", "porsiyon", "bardak", "tl", "lira", "x",
+        "%",
+    ]
+    .iter()
+    .any(|u| w == *u || (w.len() > u.len() + 1 && u.len() > 2 && w.starts_with(u)))
+}
+
+/// A meal or prayer after "akşam", "sabah": "akşam yemeği", "sabah kahvaltısı".
+fn meal_word(w: &str) -> bool {
+    [
+        "yemek", "yemeg", "kahvalt", "namaz", "ezan", "cay", "kahve", "sporu", "yuruyusu", "haber",
+    ]
+    .iter()
+    .any(|m| w.starts_with(m))
+}
+
+/// "pazar" as the market: "pazar alışverişi", "pazara git", "pazar yeri".
+fn market(w: &str, next: &str) -> bool {
+    next.starts_with("alisveris")
+        || next.starts_with("yer")
+        || next.starts_with("tezgah")
+        || ((w == "pazara" || w == "pazardan")
+            && (next.starts_with("git") || next.starts_with("gid") || next.starts_with("ugra")))
+}
+
 /// The weekday in a word ("cuma", "cumaya", "pazartesiye", "monday").
 fn weekday_word(w: &str) -> Option<usize> {
     // Longest names first: "cumartesi" before "cuma", "pazartesi" before "pazar".
@@ -520,7 +550,7 @@ pub fn parse(input: &str, today: &str, ignore: &[String]) -> QuickParse {
                 NaiveDate::from_ymd_opt(y, m, today_d.day().min(28)).unwrap()
             };
             found = Some((d, 3));
-        } else if let Some(wd) = weekday_word(&w) {
+        } else if let Some(wd) = weekday_word(&w).filter(|wd| !(*wd == 6 && market(&w, &w1))) {
             // "cuma", "cumaya", "cuma günü", "friday"
             let len = if w1.starts_with("gunu") { 2 } else { 1 };
             found = Some((next_weekday(today_d, wd, true), len));
@@ -546,7 +576,14 @@ pub fn parse(input: &str, today: &str, ignore: &[String]) -> QuickParse {
                 found = Some((d, 1));
             } else {
                 let parts: Vec<&str> = core.split(['.', '/']).collect();
-                if (parts.len() == 2 || parts.len() == 3)
+                // "1.5 kg", "3/4 bitti", "1/2": amounts and fractions, not dates.
+                let amount = (core.contains('/')
+                    && parts.len() == 2
+                    && parts[0].len() == 1
+                    && parts[1].len() == 1)
+                    || unit_word(&w1);
+                if !amount
+                    && (parts.len() == 2 || parts.len() == 3)
                     && parts
                         .iter()
                         .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
@@ -626,8 +663,9 @@ pub fn parse(input: &str, today: &str, ignore: &[String]) -> QuickParse {
                 hour_word(&num).or_else(|| number_word(&num).filter(|h| *h < 24))
             {
                 found = Some(((shift(h, &w), 0), None, off + 1));
-            } else if i > 0 && toks[i - 1].used {
-                // "yarın akşam", "bu akşam": a default hour for the part of the day.
+            } else if i > 0 && toks[i - 1].used && !meal_word(&w1) {
+                // "yarın akşam", "bu akşam": a default hour for the part of the day
+                // (not in "yarın akşam yemeği", where the words name the meal).
                 let h = match w.as_str() {
                     "sabah" => 9,
                     "oglen" | "ogle" => 12,
@@ -646,12 +684,19 @@ pub fn parse(input: &str, today: &str, ignore: &[String]) -> QuickParse {
                 ));
             }
         } else if w == "saat" || w == "at" {
+            // "saat 3 te": a suffix typed apart goes with the number.
+            let w2 = f(&toks, i + 2);
+            let len = if ["da", "de", "ta", "te"].contains(&w2.as_str()) {
+                3
+            } else {
+                2
+            };
             if let Some((h, m)) = clock_word(&w1) {
-                found = Some(((h, m), None, 2));
+                found = Some(((h, m), None, len));
             } else if let Some(h) = hour_word(&w1).or_else(|| number_word(&w1).filter(|h| *h < 24))
             {
                 let h = if (1..=6).contains(&h) { h + 12 } else { h };
-                found = Some(((h, 0), None, 2));
+                found = Some(((h, 0), None, len));
             }
         } else if let Some((a, b)) = w
             .split_once('-')
@@ -665,6 +710,7 @@ pub fn parse(input: &str, today: &str, ignore: &[String]) -> QuickParse {
                 d.parse::<u32>().ok().filter(|h| *h < 24).map(|h| (h, 0))
             });
             if let (Some(x), Some(y)) = (pa, pb)
+                && !unit_word(&w1)
                 && (a.contains(':') || a.contains('.') || b.contains('\'') || y.0 > x.0)
             {
                 found = Some((x, Some(y), 1));
@@ -852,6 +898,35 @@ mod tests {
         let q = p("ders 9'dan 11'e");
         assert_eq!(q.start.as_deref(), Some("09:00"));
         assert_eq!(q.end.as_deref(), Some("11:00"));
+    }
+
+    #[test]
+    fn plain_words_stay_text() {
+        for (input, text) in [
+            ("yarın akşam yemeği", "akşam yemeği"),
+            ("1.5 kg et al", "1.5 kg et al"),
+            ("3/4 bitti", "3/4 bitti"),
+            ("1-2 saat çalış", "1-2 saat çalış"),
+            ("pazar alışverişi", "pazar alışverişi"),
+            ("pazara git", "pazara git"),
+        ] {
+            let q = p(input);
+            assert!(q.text.ends_with(text), "{input}: {q:?}");
+            assert!(q.start.is_none(), "{input}: {q:?}");
+        }
+        assert!(p("1.5 kg et al").date.is_none());
+        assert!(p("3/4 bitti").date.is_none());
+        assert!(p("pazar alışverişi").date.is_none());
+        let q = p("saat 3 te ara");
+        assert_eq!(
+            (q.start.as_deref(), q.text.as_str()),
+            (Some("15:00"), "ara")
+        );
+        // The real ones still work.
+        assert_eq!(p("yarın akşam koşu").start.as_deref(), Some("19:00"));
+        assert!(p("pazar spor").date.is_some());
+        assert!(p("25/12 doğum günü").date.is_some());
+        assert_eq!(p("9-11 ders").end.as_deref(), Some("11:00"));
     }
 
     #[test]

@@ -46,6 +46,7 @@ import androidx.glance.text.Text
 import androidx.glance.text.TextDecoration
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
+import app.daycrab.rowKey
 import app.daycrab.Core
 import app.daycrab.Prefs
 import app.daycrab.R
@@ -193,7 +194,7 @@ private fun TodayContent(d: TodayData) {
 }
 
 internal sealed class WRow(val id: String) {
-    class Task(val t: TaskItem, val depth: Int, val foldKey: String?, val folded: Boolean) : WRow("t:" + t.key())
+    class Task(val t: TaskItem, val depth: Int, val foldKey: String?, val folded: Boolean) : WRow("t:" + t.rowKey())
     class More(val text: String) : WRow("more:$text")
 }
 
@@ -211,7 +212,8 @@ private fun buildRows(d: TodayData, open: List<TaskItem>, tall: Boolean): List<W
     if (tall) done.forEach { out.add(WRow.Task(it, 0, null, false)) }
     else if (done.isNotEmpty()) out.add(WRow.More("✓ ${done.size} bitti"))
     if (d.overdue > 0) out.add(WRow.More("${d.overdue} geciken görev · uygulamada taşı"))
-    return out
+    // A subtask with its own date can also be in the list itself: show it once.
+    return out.distinctBy { it.id }
 }
 
 @Composable

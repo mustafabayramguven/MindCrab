@@ -187,5 +187,6 @@ internal fun heatBitmap(context: Context, levels: List<Float>, cellDp: Int, colo
 internal fun itemId(key: String): Long {
     var h = 1125899906842597L
     key.forEach { h = 31 * h + it.code }
-    return h
+    // Glance reserves the most negative ids for itself and refuses them.
+    return h and Long.MAX_VALUE
 }

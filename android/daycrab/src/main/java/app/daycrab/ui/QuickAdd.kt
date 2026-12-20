@@ -74,6 +74,9 @@ fun QuickAddContent(vm: MainViewModel, date: String?, onDone: () -> Unit, startA
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
 
     fun submit() {
+        // `text` is cleared below at once, while `parsed` waits for the next frame: this
+        // stops a quick double press from adding the task twice.
+        if (text.isBlank()) return
         val raw = parsed ?: return
         if (raw.text.isBlank()) return
         val p = if (raw.start == null && startAt != null) raw.copy(start = startAt, end = endAt) else raw

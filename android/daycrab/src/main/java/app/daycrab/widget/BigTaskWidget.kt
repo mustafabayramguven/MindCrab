@@ -60,6 +60,7 @@ import androidx.glance.text.FontWeight
 import androidx.glance.text.Text as GText
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
+import app.daycrab.rowKey
 import app.daycrab.Core
 import app.daycrab.Prefs
 import app.daycrab.io
@@ -166,7 +167,7 @@ private fun BigContent(d: BigData, wid: Int) {
                 Message("Alt görev yok, + ile ekle", addSubAction(context, t))
             } else {
                 GlanceLazyColumn {
-                    glanceItems(d.subs, itemId = { itemId(it.key()) }) { s ->
+                    glanceItems(d.subs, itemId = { itemId(it.rowKey()) }) { s ->
                         val depth = (s.depth.toInt() - t.depth.toInt()).coerceIn(1, 3) - 1
                         TaskRow(s, depth, flash.contains(s.key()), null, false)
                     }
@@ -215,7 +216,7 @@ class BigTaskConfigActivity : ComponentActivity() {
                         Modifier.padding(16.dp),
                     )
                     else -> LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
-                        items(l, key = { it.key() }) { t ->
+                        items(l, key = { it.rowKey() }) { t ->
                             Column(
                                 Modifier.fillMaxWidth().clickable {
                                     Prefs.setBigTask(this@BigTaskConfigActivity, wid, t.path, t.line, t.text)

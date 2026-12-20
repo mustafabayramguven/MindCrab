@@ -41,15 +41,15 @@ ui tap Devam
 shot 02-today 2
 ui tap "Spor salonu"
 shot 03-today-after-tap 1.5
-ui tap "Takvim"
+ui taplast "Takvim"
 shot 04-calendar 2
-ui tap "Alışkanlık"
+ui taplast "Alışkanlık"
 shot 05-habits 2
-ui tap "İstatistik"
+ui taplast "İstatistik"
 shot 06-stats 2
-ui tap "Ayarlar"
+ui taplast "Ayarlar"
 shot 07-settings 1.5
-ui tap "Bugün"
+ui taplast "Bugün"
 ui tap "Görev"
 sleep 1
 adb shell input text "saat%s10%sders%scalis%s#okul"
@@ -72,10 +72,14 @@ shot 14-widgets-scrolled 1.5
 end
 
 step bigtask
-adb shell am start -W -n app.daycrab/.e2e.WidgetHostActivity --es only big
+adb shell am start -W -n app.daycrab/.e2e.WidgetHostActivity --es only big --es pick Tez
 shot 15-bigtask 4
 ui tap "Bulgular"
 shot 16-bigtask-tick 2.5
+end
+
+step logs
+adb logcat -d | grep -E "DayCrab|Glance|AppWidget|AndroidRuntime" | tail -80
 end
 
 step server
@@ -89,5 +93,11 @@ end
 
 adb logcat -d | grep -E "DayCrab|AndroidRuntime|FATAL" | tail -200 > "$OUT/logcat.txt" || true
 check "no crash" "! grep -q 'FATAL EXCEPTION' '$OUT/logcat.txt'"
+# Small copies of the screenshots in the log, so they can be read without the artifact.
+if command -v convert >/dev/null; then
+  for f in "$OUT"/*.png; do
+    echo "SHOT-B64 $(basename "$f") $(convert "$f" -resize 360x -quality 55 jpg:- | base64 -w0)"
+  done
+fi
 echo "e2e failures: $fails"
 exit $fails

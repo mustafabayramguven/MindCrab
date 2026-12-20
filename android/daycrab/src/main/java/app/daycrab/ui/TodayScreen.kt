@@ -66,6 +66,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.daycrab.rowKey
 import app.daycrab.key
 import app.mindcrab.core.SmartList
 import app.mindcrab.core.TaskItem
@@ -144,7 +145,7 @@ fun TodayScreen(vm: MainViewModel, onEdit: (TaskItem) -> Unit, padding: PaddingV
             item(key = "empty") { Empty(vm.list) }
         }
 
-        items(open, key = { it.key() }) { t ->
+        items(open, key = { it.rowKey() }) { t ->
             Column(Modifier.animateItem()) {
                 TaskBlock(vm, t, onEdit)
             }
@@ -161,7 +162,7 @@ fun TodayScreen(vm: MainViewModel, onEdit: (TaskItem) -> Unit, padding: PaddingV
                 }
             }
             if (showDone) {
-                items(done, key = { it.key() }) { t ->
+                items(done, key = { it.rowKey() }) { t ->
                     Column(Modifier.animateItem()) { TaskBlock(vm, t, onEdit) }
                 }
             }

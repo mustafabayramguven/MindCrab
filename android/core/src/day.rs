@@ -298,6 +298,7 @@ impl MindCrab {
         subtasks: Vec<String>,
         today: String,
     ) -> Result<EditResult, CoreError> {
+        let _w = self.write_guard();
         let subs: Vec<String> = subtasks
             .iter()
             .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
@@ -346,6 +347,7 @@ impl MindCrab {
         done: bool,
         today: String,
     ) -> Result<DoneResult, CoreError> {
+        let _w = self.write_guard();
         let content = self.store.read_note(&task.path)?;
         let (line, raw) =
             tasks::relocate(&content, task.line as usize, &task.raw, &text).ok_or_else(changed)?;
@@ -390,10 +392,12 @@ impl MindCrab {
                     let st = self.state.lock().unwrap();
                     st.notes.values().any(|e| {
                         e.tasks.iter().any(|t| {
+                            // Any open copy of the same repeating task counts: with
+                            // "when done" the next date moves with the tick day, so a
+                            // tick, untick and tick again must not make a second one.
                             !t.done
                                 && t.text == cur.text
                                 && t.recur.as_deref() == Some(rule.as_str())
-                                && t.due.as_deref() == Some(next.as_str())
                         })
                     })
                 };
@@ -515,6 +519,7 @@ impl MindCrab {
 
     /// Moves every open overdue task to `today` (writes `📅 today`). Returns how many.
     pub fn carry_over(&self, today: String) -> Result<u32, CoreError> {
+        let _w = self.write_guard();
         d(&today)?;
         let items = self.smart_list(SmartList::Overdue, today.clone(), None);
         let mut n = 0;
@@ -663,6 +668,7 @@ impl MindCrab {
 
     /// Starts a habit; returns its id.
     pub fn add_habit(&self, draft: HabitDraft, today: String) -> Result<String, CoreError> {
+        let _w = self.write_guard();
         d(&today)?;
         let name = draft.name.split_whitespace().collect::<Vec<_>>().join(" ");
         if name.is_empty() {
@@ -690,6 +696,7 @@ impl MindCrab {
 
     /// Changes a habit's name, kind, target or frequency (its history stays).
     pub fn edit_habit(&self, id: String, draft: HabitDraft) -> Result<(), CoreError> {
+        let _w = self.write_guard();
         let log = habits::parse(&self.habit_log_text());
         let h = log
             .defs
@@ -715,6 +722,7 @@ impl MindCrab {
 
     /// Hides a habit; its log stays in the note.
     pub fn archive_habit(&self, id: String) -> Result<(), CoreError> {
+        let _w = self.write_guard();
         self.habit_append(&format!("- archive {}", id.trim()))
     }
 
@@ -726,6 +734,7 @@ impl MindCrab {
         op: HabitOp,
         today: String,
     ) -> Result<HabitView, CoreError> {
+        let _w = self.write_guard();
         d(&date)?;
         let t = d(&today)?;
         let log = habits::parse(&self.habit_log_text());
@@ -782,6 +791,73 @@ mod tests {
             vec!["okul", "a/b"]
         );
         assert_eq!(without_tags("ödev #okul bitir"), "ödev bitir");
+    }
+
+    #[test]
+    fn parallel_ticks_keep_every_tick() {
+        let (_d, m) = mc();
+        let subs: Vec<String> = (1..=8).map(|i| format!("Adım {i}")).collect();
+        m.add_task_tree(draft("Büyük iş", None, None), subs, "2026-12-20".into())
+            .unwrap();
+        let big = m
+            .smart_list(SmartList::Today, "2026-12-20".into(), None)
+            .into_iter()
+            .find(|t| t.text == "Büyük iş")
+            .unwrap();
+        let kids = m.subtasks(big.path.clone(), big.line);
+        std::thread::scope(|s| {
+            for k in &kids {
+                let m = m.clone();
+                s.spawn(move || {
+                    let r = TaskRef {
+                        path: k.path.clone(),
+                        line: k.line,
+                        raw: k.raw.clone(),
+                    };
+                    m.set_done(r, k.text.clone(), true, "2026-12-20".into())
+                        .unwrap();
+                });
+            }
+        });
+        let big = m
+            .find_task(big.path.clone(), big.text.clone(), big.line)
+            .unwrap();
+        assert_eq!((big.subtasks_done, big.subtasks_total), (8, 8));
+    }
+
+    #[test]
+    fn when_done_repeat_is_not_doubled() {
+        let (_d, m) = mc();
+        m.add_task(
+            draft("Spor", Some("2026-12-21"), Some("every week when done")),
+            "2026-12-21".into(),
+        )
+        .unwrap();
+        let find = |m: &MindCrab| {
+            m.agenda("2026-12-01".into(), "2027-01-31".into(), true)
+                .into_iter()
+                .filter(|t| t.text == "Spor")
+                .collect::<Vec<_>>()
+        };
+        let t = find(&m)[0].clone();
+        let r = |t: &TaskItem| TaskRef {
+            path: t.path.clone(),
+            line: t.line,
+            raw: t.raw.clone(),
+        };
+        m.set_done(r(&t), t.text.clone(), true, "2026-12-21".into())
+            .unwrap();
+        let t = find(&m).into_iter().find(|x| x.done).unwrap();
+        m.set_done(r(&t), t.text.clone(), false, "2026-12-21".into())
+            .unwrap();
+        let t = find(&m)
+            .into_iter()
+            .find(|x| x.date.as_deref() == Some("2026-12-21"))
+            .unwrap();
+        m.set_done(r(&t), t.text.clone(), true, "2026-12-22".into())
+            .unwrap();
+        let open = find(&m).into_iter().filter(|x| !x.done).count();
+        assert_eq!(open, 1);
     }
 
     #[test]

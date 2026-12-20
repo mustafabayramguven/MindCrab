@@ -63,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import app.daycrab.rowKey
 import app.daycrab.Core
 import app.daycrab.key
 import app.mindcrab.core.TaskItem
@@ -155,7 +156,7 @@ fun CalendarScreen(
                     modifier = Modifier.padding(start = 16.dp, top = 8.dp),
                 )
                 untimed.forEach { t ->
-                    key(t.key()) {
+                    key(t.rowKey()) {
                         UntimedRow(
                             t = t,
                             onTick = { vm.setDone(t, !t.done) },
@@ -217,11 +218,11 @@ fun CalendarScreen(
                 val lanes = layoutLanes(timed)
                 val laneCount = (lanes.values.maxOrNull() ?: 0) + 1
                 timed.forEach { t ->
-                    key(t.key()) {
+                    key(t.rowKey()) {
                         TimedBlock(
                             t = t,
                             hourPx = hourPx,
-                            left = labelW + (areaW / laneCount) * (lanes[t.key()] ?: 0),
+                            left = labelW + (areaW / laneCount) * (lanes[t.rowKey()] ?: 0),
                             width = areaW / laneCount,
                             dayWidthPx = with(density) { areaW.toPx() },
                             onTick = { vm.setDone(t, !t.done) },
@@ -253,7 +254,7 @@ private fun layoutLanes(items: List<TaskItem>): Map<String, Int> {
         } else {
             ends[lane] = e
         }
-        out[t.key()] = lane
+        out[t.rowKey()] = lane
     }
     return out
 }
