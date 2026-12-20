@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+**Workspace.** The code is now a Cargo workspace (`docs/workspace.md`): shared crates (`crab-core`, `crab-formats`, `crab-tasks`, `crab-collab`, `crab-http`) and one folder per feature (`apps/intcrab` AI memory and MCP, `apps/daycrab` calendar, `apps/canvascrab` canvas, `apps/docscrab` docs). `apps/mindcrab` is still the whole MindCrab with the same web UI, API, MCP and `MINDCRAB_*` settings; `docker compose pull && docker compose up -d` keeps working as before. Each feature also builds and ships as its own small app (CI tests each one and builds `ghcr.io/<owner>/<app>`; `docker compose --profile features` runs them).
+
 A calendar that works like a calendar. Tasks stay plain Markdown lines (spec: `docs/calendar-tasks.md`, shared with the Android app).
 
 - **Times:** `- [ ] 09:00 - 10:30 Meeting 📅 2026-12-18` is an event from 9:00 to 10:30 (also `9:00-10:30`, `18.00`, en/em dashes); without a leading time the first time in the text is the start (`Cuma 18 Ara, 18.00: Deadlift`). Dates (`18.12.2026`), versions (`v1.25`) and sets (`3×10`) are never times. Task text no longer includes the leading time.

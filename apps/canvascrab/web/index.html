@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>CanvasCrab</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/canvascrab.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <section id="login" class="login" hidden>
+    <form class="login-card" id="login-form">
+      <img src="/icon.svg" alt="" width="64" height="64">
+      <h1 class="display-small">CanvasCrab</h1>
+      <p class="body-medium muted">Sonsuz JSON Canvas tahtaları</p>
+      <label class="text-field">
+        <input id="login-token" type="password" autocomplete="current-password" required placeholder=" ">
+        <span>Erişim token'ı</span>
+      </label>
+      <p id="login-error" class="error-text body-small" hidden></p>
+      <button class="btn filled" type="submit">Giriş yap</button>
+    </form>
+  </section>
+
+  <div id="app" class="app crab-app" hidden>
+    <aside class="drawer">
+      <div class="drawer-head">
+        <img src="/icon.svg" alt="" width="28" height="28">
+        <span class="title-large">CanvasCrab</span>
+      </div>
+      <div class="drawer-actions">
+        <button class="btn fab-extended" id="new-canvas" type="button">
+          <i data-icon="add"></i><span>Yeni tuval</span>
+        </button>
+      </div>
+      <div class="drawer-scroll">
+        <div class="section-label label-large">Tuvaller (.canvas)</div>
+        <ul class="tree" id="canvas-list"></ul>
+      </div>
+      <div id="app-switcher" class="crab-switcher" hidden></div>
+    </aside>
+    <main class="main">
+      <header class="top-bar">
+        <div class="top-title">
+          <div class="title-large note-title" id="canvas-title">CanvasCrab</div>
+        </div>
+        <button class="icon-btn" id="logout-btn" type="button" title="Çıkış"><i data-icon="logout"></i></button>
+      </header>
+      <section id="canvas-view" class="canvas-view"></section>
+    </main>
+  </div>
+</body>
+</html>

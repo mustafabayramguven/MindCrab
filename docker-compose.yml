@@ -25,3 +25,48 @@ services:
       MINDCRAB_COOKIE_SECURE: ${MINDCRAB_COOKIE_SECURE:-false}
     # Match the owner of ./vault on the host (id -u / id -g).
     user: "1000:1000"
+
+  # ---------------------------------------------------------------------------
+  # Optional: each feature as its own small app on the same vault. The service
+  # above already has all of them; start these only if you want one alone, e.g.
+  #   docker compose --profile features up -d daycrab
+  daycrab:
+    image: ghcr.io/mustafabayramguven/daycrab:latest
+    profiles: [features]
+    restart: unless-stopped
+    ports: ["3438:3438"]
+    volumes: [./vault:/data/vault]
+    environment: &feature-env
+      TZ: Europe/Istanbul
+      CRAB_TOKEN: ${MINDCRAB_TOKEN:-}
+      CRAB_COOKIE_SECURE: ${MINDCRAB_COOKIE_SECURE:-false}
+    user: "1000:1000"
+
+  canvascrab:
+    image: ghcr.io/mustafabayramguven/canvascrab:latest
+    profiles: [features]
+    restart: unless-stopped
+    ports: ["3439:3439"]
+    volumes: [./vault:/data/vault]
+    environment: *feature-env
+    user: "1000:1000"
+
+  docscrab:
+    image: ghcr.io/mustafabayramguven/docscrab:latest
+    profiles: [features]
+    restart: unless-stopped
+    ports: ["3440:3440"]
+    volumes: [./vault:/data/vault]
+    environment: *feature-env
+    user: "1000:1000"
+
+  intcrab:
+    image: ghcr.io/mustafabayramguven/intcrab:latest
+    profiles: [features]
+    restart: unless-stopped
+    ports: ["3437:3437"]
+    volumes: [./vault:/data/vault]
+    environment:
+      <<: *feature-env
+      MINDCRAB_MCP_TOKEN: ${MINDCRAB_MCP_TOKEN:-}
+    user: "1000:1000"

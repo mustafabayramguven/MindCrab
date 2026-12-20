@@ -1,0 +1,11 @@
+[package]
+name = "crab-tasks"
+version = "1.4.0"
+edition = "2024"
+license = "MIT"
+description = "Shared Obsidian Tasks syntax parser and line editor for DayCrab and IntCrab"
+
+[dependencies]
+crab-core = { path = "../crab-core" }
+regex = { workspace = true }
+serde = { workspace = true }

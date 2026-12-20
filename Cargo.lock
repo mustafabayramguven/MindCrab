@@ -262,6 +262,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
+name = "canvascrab"
+version = "1.4.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "clap",
+ "crab-core",
+ "crab-http",
+ "mime_guess",
+ "rust-embed",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "cc"
 version = "1.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -405,6 +423,86 @@ dependencies = [
 ]
 
 [[package]]
+name = "crab-collab"
+version = "1.4.0"
+dependencies = [
+ "anyhow",
+ "crab-core",
+ "crab-formats",
+ "getrandom 0.4.3",
+ "hex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "crab-core"
+version = "1.4.0"
+dependencies = [
+ "ammonia",
+ "anyhow",
+ "chrono",
+ "getrandom 0.4.3",
+ "hex",
+ "notify",
+ "pulldown-cmark",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "walkdir",
+]
+
+[[package]]
+name = "crab-formats"
+version = "1.4.0"
+dependencies = [
+ "chrono",
+ "crab-core",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+]
+
+[[package]]
+name = "crab-http"
+version = "1.4.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "axum-extra",
+ "crab-core",
+ "futures-util",
+ "hex",
+ "mime_guess",
+ "rust-embed",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tokio",
+ "tokio-util",
+ "tower-http",
+ "tracing",
+]
+
+[[package]]
+name = "crab-tasks"
+version = "1.4.0"
+dependencies = [
+ "crab-core",
+ "regex",
+ "serde",
+]
+
+[[package]]
 name = "crc32fast"
 version = "1.5.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -434,6 +532,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "daycrab"
+version = "1.4.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "chrono",
+ "clap",
+ "crab-core",
+ "crab-http",
+ "crab-tasks",
+ "rusqlite",
+ "rust-embed",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "deranged"
 version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -459,6 +577,30 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "docscrab"
+version = "1.4.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "clap",
+ "crab-collab",
+ "crab-core",
+ "crab-formats",
+ "crab-http",
+ "futures-util",
+ "mime_guess",
+ "pulldown-cmark",
+ "regex",
+ "rust-embed",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -900,6 +1042,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "intcrab"
+version = "1.4.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "chrono",
+ "clap",
+ "crab-collab",
+ "crab-core",
+ "crab-formats",
+ "crab-http",
+ "crab-tasks",
+ "getrandom 0.4.3",
+ "hex",
+ "regex",
+ "rusqlite",
+ "rust-embed",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "ureq",
+]
+
+[[package]]
 name = "is_terminal_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1056,24 +1226,26 @@ dependencies = [
 name = "mindcrab"
 version = "1.4.0"
 dependencies = [
- "ammonia",
  "anyhow",
  "axum",
  "axum-extra",
+ "canvascrab",
  "chrono",
  "clap",
+ "crab-collab",
+ "crab-core",
+ "crab-formats",
+ "crab-http",
+ "crab-tasks",
+ "docscrab",
  "futures-util",
  "getrandom 0.4.3",
  "hex",
+ "intcrab",
  "mime_guess",
- "notify",
- "pulldown-cmark",
- "regex",
- "rusqlite",
  "rust-embed",
  "serde",
  "serde_json",
- "serde_yaml",
  "sha2",
  "subtle",
  "tempfile",
@@ -1083,7 +1255,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ureq",
- "walkdir",
 ]
 
 [[package]]

@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>IntCrab</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/intcrab.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <section id="login" class="login" hidden>
+    <form class="login-card" id="login-form">
+      <img src="/icon.svg" alt="" width="64" height="64">
+      <h1 class="display-small">IntCrab</h1>
+      <p class="body-medium muted">AI belleği, MCP sunucusu ve anlamsal arama</p>
+      <label class="text-field">
+        <input id="login-token" type="password" autocomplete="current-password" required placeholder=" ">
+        <span>Erişim token'ı</span>
+      </label>
+      <p id="login-error" class="error-text body-small" hidden></p>
+      <button class="btn filled" type="submit">Giriş yap</button>
+    </form>
+  </section>
+
+  <div id="app" class="app" hidden>
+    <aside class="drawer">
+      <div class="drawer-head">
+        <img src="/icon.svg" alt="" width="28" height="28">
+        <span class="title-large">IntCrab</span>
+      </div>
+      <div class="drawer-scroll">
+        <div class="nav-list">
+          <a class="nav-item on" href="#/review" data-tab="review"><i data-icon="fact_check"></i><span>İnceleme</span><span class="nav-badge" id="pending-badge" hidden></span></a>
+          <a class="nav-item" href="#/activity" data-tab="activity"><i data-icon="smart_toy"></i><span>AI Aktivite</span></a>
+          <a class="nav-item" href="#/connections" data-tab="connections"><i data-icon="hub"></i><span>Bağlantılar (MCP)</span></a>
+          <a class="nav-item" href="#/search" data-tab="search"><i data-icon="search"></i><span>Anlamsal Arama</span></a>
+        </div>
+      </div>
+      <div id="app-switcher" class="crab-switcher" hidden></div>
+    </aside>
+    <main class="main">
+      <header class="top-bar">
+        <div class="top-title"><div class="title-large note-title" id="page-title">İnceleme</div></div>
+        <button class="icon-btn" id="logout-btn" type="button" title="Çıkış"><i data-icon="logout"></i></button>
+      </header>
+      <section class="page-view" id="page-view"></section>
+    </main>
+  </div>
+</body>
+</html>

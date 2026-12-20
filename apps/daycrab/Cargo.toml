@@ -1,0 +1,24 @@
+[package]
+name = "daycrab"
+version = "1.4.0"
+edition = "2024"
+license = "MIT"
+description = "Self-hosted calendar, tasks and daily/weekly/monthly journal for MindCrab vaults"
+
+[dependencies]
+anyhow = { workspace = true }
+axum = { workspace = true }
+chrono = { workspace = true }
+clap = { workspace = true }
+crab-core = { path = "../../crates/crab-core" }
+crab-http = { path = "../../crates/crab-http" }
+crab-tasks = { path = "../../crates/crab-tasks" }
+rusqlite = { workspace = true }
+rust-embed = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
