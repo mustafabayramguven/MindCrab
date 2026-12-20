@@ -32,6 +32,8 @@ pub struct Config {
     /// Memory profile of the main MCP token.
     pub mcp_profile: Profile,
     pub cookie_secure: bool,
+    /// YouTube/Instagram/TikTok stats (SocialCrab), when any platform is set up.
+    pub social: Option<Arc<socialcrab::Social>>,
 }
 
 pub struct Shared {
@@ -50,6 +52,12 @@ type St = State<Arc<Shared>>;
 impl crab_http::Host for Shared {
     fn core(&self) -> &Arc<crab_core::App> {
         &self.app.core
+    }
+}
+
+impl socialcrab::api::SocialHost for Shared {
+    fn social(&self) -> Option<&Arc<socialcrab::Social>> {
+        self.cfg.social.as_ref()
     }
 }
 
@@ -167,6 +175,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/canvas", get(get_canvas).put(put_canvas))
         .merge(docs_api::routes::<Shared>())
         .merge(docs_api::event_routes::<Shared>())
+        .merge(socialcrab::api::routes::<Shared>())
         .layer(middleware::from_fn_with_state(shared.clone(), etag))
         .layer(middleware::from_fn_with_state(shared.clone(), require_auth))
         .route("/login", post(login))
@@ -177,6 +186,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
     Router::new()
         .nest("/api", api)
         .merge(docs_api::public_routes::<Shared>())
+        .merge(socialcrab::api::public_routes::<Shared>())
         .merge(crate::web::routes())
         .with_state(shared)
         .merge(mcp)

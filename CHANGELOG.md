@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+**Social stats (SocialCrab).** YouTube, Instagram and TikTok numbers from the official APIs, written into smart tables: `Sosyal/Videolar.md` (one row per video or post), `Sosyal/Hesaplar.md` (accounts) and `Sosyal/Geçmiş.md` (one row a day, with charts). Off until a platform's keys are set (`MINDCRAB_YT_*`, `MINDCRAB_IG_*`, `MINDCRAB_TIKTOK_*`); connect each account at `/api/social/page`. Read-only scopes, tokens refreshed automatically and kept in `.mindcrab/social_tokens.json` (0600), your own table columns are kept. One small background thread: about 2 MB more memory after fetching 200 videos. Setup guide in Turkish: `docs/sosyal.md`. Also ships alone as `socialcrab` (port 3441).
+
 **Workspace.** The code is now a Cargo workspace (`docs/workspace.md`): shared crates (`crab-core`, `crab-formats`, `crab-tasks`, `crab-collab`, `crab-http`) and one folder per feature (`apps/intcrab` AI memory and MCP, `apps/daycrab` calendar, `apps/canvascrab` canvas, `apps/docscrab` docs). `apps/mindcrab` is still the whole MindCrab with the same web UI, API, MCP and `MINDCRAB_*` settings; `docker compose pull && docker compose up -d` keeps working as before. Each feature also builds and ships as its own small app (CI tests each one and builds `ghcr.io/<owner>/<app>`; `docker compose --profile features` runs them).
 
 A calendar that works like a calendar. Tasks stay plain Markdown lines (spec: `docs/calendar-tasks.md`, shared with the Android app).

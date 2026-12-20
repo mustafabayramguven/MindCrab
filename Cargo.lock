@@ -1247,6 +1247,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "socialcrab",
  "subtle",
  "tempfile",
  "tokio",
@@ -1838,6 +1839,28 @@ name = "smallvec"
 version = "1.16.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
+
+[[package]]
+name = "socialcrab"
+version = "1.4.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "chrono",
+ "clap",
+ "crab-core",
+ "crab-http",
+ "getrandom 0.4.3",
+ "hex",
+ "serde",
+ "serde_json",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "ureq",
+]
 
 [[package]]
 name = "socket2"

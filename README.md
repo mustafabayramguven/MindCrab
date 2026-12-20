@@ -274,6 +274,8 @@ Each fact is one Markdown bullet — readable and editable in Obsidian, nothing 
 
 ## Smart tables and charts
 
+**Social stats:** with platform keys set, MindCrab fills `Sosyal/Videolar.md`, `Sosyal/Hesaplar.md` and `Sosyal/Geçmiş.md` from the YouTube, Instagram and TikTok APIs on a schedule (Turkish guide: [docs/sosyal.md](docs/sosyal.md)).
+
 A smart table is a pipe table with a schema comment right above it:
 
 ```markdown
@@ -380,6 +382,9 @@ All options are flags or environment variables.
 | `MINDCRAB_EMBED_MIN_SCORE` | `0` | Minimum cosine similarity for semantic hits |
 | `MINDCRAB_EMBED_BATCH` | `32` | Chunks per embeddings request |
 | `MINDCRAB_NO_SEED` | `false` | Don't create starter notes in an empty vault |
+| `MINDCRAB_PUBLIC_URL` | request host | Public URL, for OAuth redirects of social stats |
+| `MINDCRAB_YT_CLIENT_ID` / `_SECRET`, `MINDCRAB_IG_APP_ID` / `_SECRET` (or `MINDCRAB_IG_TOKEN`), `MINDCRAB_TIKTOK_CLIENT_KEY` / `_SECRET` | – | YouTube, Instagram, TikTok stats into smart tables (off when empty; see [docs/sosyal.md](docs/sosyal.md)) |
+| `MINDCRAB_SOCIAL_INTERVAL` / `_MAX_ITEMS` / `_DIR` | `360` / `200` / `Sosyal` | Minutes between fetches, items per platform, folder |
 | `RUST_LOG` | `mindcrab=info` | Log level |
 
 Commands: `mindcrab serve` (default) · `mindcrab mcp` (stdio) · `mindcrab reindex` · `mindcrab token` · `mindcrab hook session-start|prompt` · `mindcrab hook-config claude|codex`.

@@ -6,3 +6,7 @@
 /android/core/target
 /android/.gradle
 /android/app/build
+
+# Secrets (API keys, tokens): never commit
+.env
+.env.*
