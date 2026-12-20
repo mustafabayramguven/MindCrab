@@ -22,6 +22,8 @@ RUN apk add --no-cache ca-certificates tzdata \
     && addgroup -g 1000 crab && adduser -D -u 1000 -G crab crab \
     && mkdir -p /data/vault && chown -R crab:crab /data
 COPY --from=build /usr/local/bin/crab-app /usr/local/bin/crab-app
+# Keep the app's own name too, so `docker exec <container> mindcrab ...` works as before.
+RUN ln -s crab-app "/usr/local/bin/${APP}"
 USER crab
 # MINDCRAB_* for the full app, CRAB_* for the feature apps.
 ENV MINDCRAB_VAULT=/data/vault \
