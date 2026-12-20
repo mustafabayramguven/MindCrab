@@ -41,10 +41,25 @@ def find(text, exact=False, last=False):
     return hit
 
 
+def dismiss_anr():
+    """A slow emulator can show "X isn't responding"; press Wait and look again."""
+    if any("isn't responding" in t for t in LAST_TEXTS):
+        p = find("Wait", exact=True)
+        if p:
+            subprocess.run(["adb", "shell", "input", "tap", str(p[0]), str(p[1])])
+            print("dismissed a not-responding dialog")
+            time.sleep(2)
+            LAST_TEXTS.clear()
+            return True
+    return False
+
+
 def main():
     cmd, text = sys.argv[1], sys.argv[2]
     tries = int(sys.argv[3]) if len(sys.argv) > 3 else 10
     for _ in range(tries):
+        if dismiss_anr():
+            continue
         p = find(text, exact=cmd.endswith("exact"), last=cmd.startswith("taplast"))
         if p:
             if cmd.startswith("tap"):

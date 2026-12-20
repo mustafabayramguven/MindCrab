@@ -18,7 +18,10 @@ check() { if eval "$2"; then echo "OK: $1"; else echo "::error::FAILED: $1"; fai
 step install
 adb shell settings put global window_animation_scale 1
 adb install -r -g "$APK"
-adb shell cmd appwidget grantbind --package app.daycrab --user 0 || true
+adb shell appwidget grantbind --package app.daycrab --user 0 || true
+# Let the launcher settle after boot, so its not-responding dialog doesn't cover the app.
+sleep 20
+adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS >/dev/null || true
 adb logcat -c
 end
 
@@ -79,7 +82,7 @@ shot 16-bigtask-tick 2.5
 end
 
 step logs
-adb logcat -d | grep -E "DayCrab|Glance|AppWidget|AndroidRuntime" | tail -80
+adb logcat -d | grep -E "DayCrab|Glance|AppWidget|FATAL|E AndroidRuntime" | tail -80
 end
 
 step server
@@ -94,10 +97,16 @@ end
 adb logcat -d | grep -E "DayCrab|AndroidRuntime|FATAL" | tail -200 > "$OUT/logcat.txt" || true
 check "no crash" "! grep -q 'FATAL EXCEPTION' '$OUT/logcat.txt'"
 # Small copies of the screenshots in the log, so they can be read without the artifact.
-if command -v convert >/dev/null; then
-  for f in "$OUT"/*.png; do
-    echo "SHOT-B64 $(basename "$f") $(convert "$f" -resize 360x -quality 55 jpg:- | base64 -w0)"
-  done
-fi
+python3 -m pip install -q pillow >/dev/null 2>&1 || true
+python3 - "$OUT" <<'PY' || true
+import base64, io, pathlib, sys
+from PIL import Image
+for f in sorted(pathlib.Path(sys.argv[1]).glob("*.png")):
+    im = Image.open(f).convert("RGB")
+    im.thumbnail((360, 800))
+    b = io.BytesIO()
+    im.save(b, "JPEG", quality=55)
+    print("SHOT-B64", f.name, base64.b64encode(b.getvalue()).decode())
+PY
 echo "e2e failures: $fails"
 exit $fails
