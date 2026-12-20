@@ -213,7 +213,7 @@ mod tests {
             id: "ck".into(),
             secret: "s".into(),
         };
-        let u = authorize_url(&c, "https://n.example/social/callback/tiktok", "st");
+        let u = authorize_url(&c, "https://n.example/callback/tiktok", "st");
         assert!(u.contains("client_key=ck"));
         assert!(u.contains("user.info.stats"));
     }

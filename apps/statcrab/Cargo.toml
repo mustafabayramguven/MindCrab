@@ -1,13 +1,13 @@
 [package]
-name = "socialcrab"
+name = "statcrab"
 version = "1.4.0"
 edition = "2024"
 license = "MIT"
 description = "YouTube, Instagram and TikTok stats into MindCrab smart tables"
 
 [features]
-# Lets MINDCRAB_SOCIAL_MOCK point the fetcher at a local test server.
-social-mock = []
+# Lets STATCRAB_MOCK point the fetcher at a local test server.
+mock = []
 
 [dependencies]
 anyhow = { workspace = true }

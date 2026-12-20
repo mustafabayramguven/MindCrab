@@ -1,4 +1,4 @@
-//! Thin blocking HTTP helpers over the `ureq` agent MindCrab already uses.
+//! Thin blocking HTTP helpers over a `ureq` agent.
 
 use anyhow::{Result, anyhow, bail};
 use serde_json::Value;
@@ -18,17 +18,17 @@ impl Http {
             .http_status_as_error(false)
             // Tokens ride in headers and query strings: never follow them elsewhere.
             .max_redirects(0)
-            .user_agent("mindcrab-social")
+            .user_agent("statcrab")
             .build()
             .into();
         Http { agent }
     }
 
-    /// With the `social-mock` feature, `https://host/path` goes to
-    /// `$MINDCRAB_SOCIAL_MOCK/host/path` instead (tests and memory benchmarks only).
+    /// With the `mock` feature, `https://host/path` goes to
+    /// `$STATCRAB_MOCK/host/path` instead (tests and memory benchmarks only).
     fn url(&self, u: &str) -> String {
-        #[cfg(feature = "social-mock")]
-        if let Ok(base) = std::env::var("MINDCRAB_SOCIAL_MOCK")
+        #[cfg(feature = "mock")]
+        if let Ok(base) = std::env::var("STATCRAB_MOCK")
             && let Some(rest) = u.strip_prefix("https://")
         {
             return format!("{}/{rest}", base.trim_end_matches('/'));
