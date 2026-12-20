@@ -34,6 +34,9 @@ pub struct Task {
     pub end: Option<String>,
     /// 1-based line of the parent task (subtasks by indentation).
     pub parent: Option<usize>,
+    /// Recurrence rule without the 🔁, e.g. `every week on Monday`.
+    #[serde(default)]
+    pub recur: Option<String>,
 }
 
 static TASK: LazyLock<Regex> =
@@ -253,6 +256,10 @@ pub fn parse(content: &str) -> Vec<Task> {
                 parent,
                 text,
                 raw: line.to_string(),
+                recur: RECUR
+                    .find(&body)
+                    .map(|m| m.as_str().trim_start_matches('🔁').trim().to_string())
+                    .filter(|r| !r.is_empty()),
             })
         });
         let idx = task.map(|t| {
@@ -271,6 +278,36 @@ fn locate(content: &str, line: usize, raw: &str) -> Option<(Vec<String>, usize)>
     let idx = line.checked_sub(1)?;
     let cur = lines.get(idx)?.trim_end_matches('\r');
     (cur == raw.trim_end_matches('\r')).then_some((lines, idx))
+}
+
+/// Finds a task again: `line` when it still equals `raw`, else the same line elsewhere
+/// (lines moved), else the task with the same text nearest to `line`.
+pub fn relocate(content: &str, line: usize, raw: &str, text: &str) -> Option<(usize, String)> {
+    let raw = raw.trim_end_matches('\r');
+    let all = parse(content);
+    if let Some(t) = all
+        .iter()
+        .find(|t| t.line == line && t.raw.trim_end_matches('\r') == raw)
+    {
+        return Some((t.line, t.raw.clone()));
+    }
+    let near = |v: Vec<&Task>| {
+        v.into_iter()
+            .min_by_key(|t| t.line.abs_diff(line))
+            .map(|t| (t.line, t.raw.clone()))
+    };
+    near(
+        all.iter()
+            .filter(|t| t.raw.trim_end_matches('\r') == raw)
+            .collect(),
+    )
+    .or_else(|| {
+        near(
+            all.iter()
+                .filter(|t| !text.is_empty() && t.text == text)
+                .collect(),
+        )
+    })
 }
 
 /// Toggles the task on `line` (1-based) if that line still equals `raw`.

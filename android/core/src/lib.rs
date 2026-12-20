@@ -3,8 +3,12 @@
 //! requests: an unchanged vault costs one bodyless `304`, a changed one downloads only
 //! the notes whose mtime or size moved.
 
+mod day;
 mod error;
+mod habits;
 mod http;
+mod nlp;
+mod recur;
 mod render;
 mod store;
 mod tasks;
@@ -20,7 +24,7 @@ use store::{Config, Entry, Pending, State, Store};
 uniffi::setup_scaffolding!();
 
 /// Bump when `tasks::parse` learns something new (2: end times and subtasks).
-const TASKS_VERSION: u32 = 2;
+const TASKS_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct NoteEntry {
@@ -81,6 +85,14 @@ pub struct TaskItem {
     /// Direct subtasks, and how many of them are done.
     pub subtasks_total: u32,
     pub subtasks_done: u32,
+    /// `text` without its `#tags`.
+    pub title: String,
+    /// Tags without `#`, as written.
+    pub tags: Vec<String>,
+    /// Recurrence rule (`every week on Monday`) when the task repeats.
+    pub recur: Option<String>,
+    /// The `✅` date of a done task.
+    pub done_date: Option<String>,
 }
 
 /// A new task. `date` is `YYYY-MM-DD`; times are `HH:MM` (an end needs a start).
@@ -92,6 +104,9 @@ pub struct TaskDraft {
     pub end: Option<String>,
     /// 3 🔺, 2 ⏫, 1 🔼, 0 none, -1 🔽, -2 ⏬.
     pub priority: i32,
+    /// Obsidian Tasks recurrence rule (`every week on Monday`), written as `🔁 …`.
+    #[uniffi(default = None)]
+    pub recur: Option<String>,
 }
 
 /// A change to a task: `None` keeps a part, `Some("")` removes it.
@@ -283,6 +298,10 @@ impl MindCrab {
                 depth,
                 subtasks_total: 0,
                 subtasks_done: 0,
+                title: day::without_tags(&t.text),
+                tags: day::tags_of(&t.text),
+                recur: t.recur.clone(),
+                done_date: t.done_date.clone(),
             });
         }
         out
@@ -1109,9 +1128,16 @@ struct Draft {
 }
 
 fn check_draft(d: &TaskDraft) -> Result<Draft, CoreError> {
-    let text = d.text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut text = d.text.split_whitespace().collect::<Vec<_>>().join(" ");
     if text.is_empty() {
         return Err(bad("task text must not be empty"));
+    }
+    // The rule rides in the text, so the server writes the very same line.
+    if let Some(r) = d.recur.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+        if recur::parse(r).is_none() {
+            return Err(bad("unknown repeat rule"));
+        }
+        text = format!("{text} 🔁 {r}");
     }
     let start = d.start.clone().filter(|x| !x.is_empty());
     let end = d.end.clone().filter(|x| !x.is_empty());
@@ -1237,6 +1263,7 @@ mod tests {
             start: start.map(Into::into),
             end: end.map(Into::into),
             priority: 0,
+            recur: None,
         };
         let r = mc
             .add_task(
