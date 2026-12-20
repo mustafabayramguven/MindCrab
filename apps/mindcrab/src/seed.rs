@@ -1,6 +1,31 @@
 //! Starter notes written into an empty vault.
+use anyhow::{Result, anyhow};
 
-#[allow(dead_code)]
+/// Writes the starter notes into an empty vault.
+pub fn seed_if_empty(app: &crab_core::App) -> Result<()> {
+    if app.idx().count()? > 0 {
+        return Ok(());
+    }
+    let mem = &app.settings.memory_dir;
+    app.write_note(
+        "MEMORY.md",
+        &memory_md(mem, &app.settings.daily_dir),
+        None,
+        "seed",
+    )
+    .map_err(|e| anyhow!("{e}"))?;
+    app.write_note("Welcome.md", WELCOME, None, "seed")
+        .map_err(|e| anyhow!("{e}"))?;
+    let tdir = &app.settings.templates_dir;
+    for (name, body) in [("Daily", TEMPLATE_DAILY), ("Meeting", TEMPLATE_MEETING)] {
+        app.write_note(&format!("{tdir}/{name}.md"), body, None, "seed")
+            .map_err(|e| anyhow!("{e}"))?;
+    }
+    app.write_note(&format!("{mem}/Inbox.md"), &inbox_md(), None, "seed")
+        .map_err(|e| anyhow!("{e}"))?;
+    Ok(())
+}
+
 pub fn memory_md(memory_dir: &str, daily_dir: &str) -> String {
     format!(
         r#"---
@@ -37,7 +62,6 @@ The user can edit it at any time; their edits win.
     )
 }
 
-#[allow(dead_code)]
 pub fn inbox_md() -> String {
     "---\ntags: [memory]\n---\n# Inbox\n\nFacts that don't belong to a topic yet.\n".to_string()
 }
@@ -92,11 +116,7 @@ mod tests {
         // The empty `- [ ] ` placeholders are for typing into, not tasks.
         for t in [TEMPLATE_DAILY, TEMPLATE_MEETING] {
             assert!(t.contains("- [ ] \n"));
-            assert!(
-                !t.lines()
-                    .any(|l| l.trim_start().starts_with("- [ ] ") && l.trim().len() > 5),
-                "{t}"
-            );
+            assert!(crate::tasks::parse(t).is_empty(), "{t}");
         }
     }
 

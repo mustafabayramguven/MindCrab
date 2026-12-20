@@ -62,7 +62,6 @@ pub struct TaskFilter {
 }
 
 /// A task to add (see [`App::create_task`]).
-#[cfg(test)]
 #[derive(Debug, Default, Clone)]
 pub struct NewTask {
     pub text: String,
@@ -78,13 +77,11 @@ pub struct NewTask {
     pub parent: Option<(String, usize, String)>,
 }
 
-#[cfg(test)]
 fn bad_req(m: &str) -> AppError {
     AppError::BadRequest(m.into())
 }
 
 /// `YYYY-MM-DD` (empty allowed when `empty_ok`).
-#[cfg(test)]
 fn check_date(d: Option<&str>, what: &str, empty_ok: bool) -> AResult<()> {
     match d {
         None => Ok(()),
@@ -101,7 +98,6 @@ fn check_date(d: Option<&str>, what: &str, empty_ok: bool) -> AResult<()> {
 }
 
 /// `HH:MM`, 00:00–23:59 (empty allowed when `empty_ok`).
-#[cfg(test)]
 fn check_time(t: Option<&str>, what: &str, empty_ok: bool) -> AResult<()> {
     match t {
         None => Ok(()),
@@ -122,7 +118,6 @@ fn check_time(t: Option<&str>, what: &str, empty_ok: bool) -> AResult<()> {
     }
 }
 
-#[cfg(test)]
 fn changed_meanwhile() -> AppError {
     AppError::Conflict("the task changed meanwhile — reload and try again".into())
 }
@@ -607,7 +602,6 @@ impl App {
 
     /// Adds a task with optional time range and priority, as a subtask, into a note,
     /// or under "Tasks" of the daily note of its due date (today without one).
-    #[cfg(test)]
     pub fn create_task(&self, n: &NewTask, source: &str) -> AResult<WriteResult> {
         let text = n.text.split_whitespace().collect::<Vec<_>>().join(" ");
         if text.is_empty() {
@@ -644,7 +638,6 @@ impl App {
 
     /// Rewrites one task (text, due date, times, priority, done) if its line still
     /// equals `raw`.
-    #[cfg(test)]
     pub fn edit_task(
         &self,
         path: &str,
@@ -674,7 +667,6 @@ impl App {
     }
 
     /// Removes one task (with its subtasks when `subtree`) if its line still equals `raw`.
-    #[cfg(test)]
     pub fn delete_task(
         &self,
         path: &str,

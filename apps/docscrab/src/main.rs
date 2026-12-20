@@ -1,5 +1,4 @@
-mod api;
-mod export;
+use docscrab::api;
 
 use anyhow::Result;
 use axum::Router;

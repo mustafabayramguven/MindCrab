@@ -1,14 +1,4 @@
-mod app;
-mod embed;
-mod features;
-mod hook;
-mod mcp;
-mod memory;
-mod review;
-mod scope;
-mod server;
-mod store;
-mod vectors;
+use intcrab::{app, embed, hook, mcp, scope, server};
 
 use anyhow::Result;
 use app::{App, Settings};
