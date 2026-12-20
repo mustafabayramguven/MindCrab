@@ -184,6 +184,8 @@ pub struct MindCrab {
     state: Mutex<State>,
     /// One sync at a time (button and daily worker).
     sync_lock: Mutex<()>,
+    /// False: changes only go on the device and into the queue (see `set_send_now`).
+    send_now: std::sync::atomic::AtomicBool,
 }
 
 fn now() -> i64 {
@@ -351,6 +353,9 @@ impl MindCrab {
             st.pending.push(op);
             self.store.save_state(&st)?;
         }
+        if !self.send_now.load(std::sync::atomic::Ordering::Relaxed) {
+            return Ok(EditResult { path, sent: false });
+        }
         let sent = match self.flush_pending() {
             Ok(_) => self.state.lock().unwrap().pending.is_empty(),
             Err(e) if e.is_network() || matches!(e, CoreError::NotConfigured) => false,
@@ -463,7 +468,14 @@ impl MindCrab {
             store,
             state: Mutex::new(state),
             sync_lock: Mutex::new(()),
+            send_now: std::sync::atomic::AtomicBool::new(true),
         }))
+    }
+
+    /// With `false`, adding, editing and deleting tasks never wait on the network: the
+    /// app sends the queue in the background with `flush_pending`. Default `true`.
+    pub fn set_send_now(&self, on: bool) {
+        self.send_now.store(on, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub fn status(&self) -> CoreStatus {
