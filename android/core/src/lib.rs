@@ -437,7 +437,12 @@ impl MindCrab {
             let next = self.state.lock().unwrap().pending.first().cloned();
             let Some(op) = next else { break };
             let result = match &op {
-                Pending::Toggle { path, line, raw } => match client.toggle_task(path, *line, raw) {
+                Pending::Toggle {
+                    path,
+                    line,
+                    raw,
+                    today,
+                } => match client.toggle_task(path, *line, raw, today.as_deref()) {
                     // The server's copy has other line numbers (a daily note it made from
                     // its template, an edit elsewhere): find the same line there once.
                     Err(CoreError::Conflict { .. }) | Err(CoreError::NotFound { .. }) => {
@@ -447,7 +452,9 @@ impl MindCrab {
                             })
                         });
                         match retry {
-                            Some((l, r)) => client.toggle_task(path, l as u32, &r),
+                            Some((l, r)) => {
+                                client.toggle_task(path, l as u32, &r, today.as_deref())
+                            }
                             None => Err(CoreError::Conflict {
                                 msg: "changed".into(),
                             }),
@@ -958,7 +965,12 @@ impl MindCrab {
         {
             let mut st = self.state.lock().unwrap();
             self.save_local(&mut st, &path, &new)?;
-            st.pending.push(Pending::Toggle { path, line, raw });
+            st.pending.push(Pending::Toggle {
+                path,
+                line,
+                raw,
+                today: Some(today),
+            });
             self.store.save_state(&st)?;
         }
         match self.flush_pending() {
@@ -1086,6 +1098,8 @@ impl MindCrab {
             "path": task.path, "line": task.line, "raw": task.raw,
             "text": change.text, "due": change.date, "start": change.start,
             "end": change.end, "priority": change.priority, "done": change.done,
+            // The phone's day for a `✅` stamp, as for a toggle.
+            "today": today,
         });
         self.queue_and_send(
             Pending::Api {
@@ -1478,5 +1492,58 @@ mod tests {
             append_under(Some("# D\n"), "D", "- [ ] b", "Tasks"),
             "# D\n\n## Tasks\n\n- [ ] b\n"
         );
+    }
+    /// A tick made offline at 23:59 and sent after midnight keeps the day it was made.
+    #[test]
+    fn queued_tick_keeps_the_day_it_was_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let mc = MindCrab::new(dir.path().to_string_lossy().into()).unwrap();
+        {
+            let mut st = mc.state.lock().unwrap();
+            mc.store_note(
+                &mut st,
+                "Journal/2026-12-20.md",
+                "2026-12-20",
+                "- [ ] Gece işi\n",
+                1,
+                10,
+            )
+            .unwrap();
+        }
+        // No server set up: the tick is made on the device and waits in the queue.
+        let _ = mc.toggle_task(
+            "Journal/2026-12-20.md".into(),
+            1,
+            "- [ ] Gece işi".into(),
+            "2026-12-20".into(),
+        );
+        let st = mc.state.lock().unwrap();
+        match &st.pending[0] {
+            Pending::Toggle { today, .. } => assert_eq!(today.as_deref(), Some("2026-12-20")),
+            p => panic!("{p:?}"),
+        }
+        let body = http::toggle_body(
+            "Journal/2026-12-20.md",
+            1,
+            "- [ ] Gece işi",
+            Some("2026-12-20"),
+        );
+        assert_eq!(body["today"], "2026-12-20");
+        assert!(
+            http::toggle_body("a.md", 1, "x", None)
+                .get("today")
+                .is_none()
+        );
+    }
+
+    /// Queues saved by the version before the day was kept still load (and are sent
+    /// without a day, so the server uses its own).
+    #[test]
+    fn old_queue_without_day_still_loads() {
+        let old = r#"{"op":"Toggle","path":"a.md","line":3,"raw":"- [ ] x"}"#;
+        let p: Pending = serde_json::from_str(old).unwrap();
+        assert!(matches!(p, Pending::Toggle { today: None, .. }));
+        let back = serde_json::to_string(&p).unwrap();
+        assert!(!back.contains("today"));
     }
 }

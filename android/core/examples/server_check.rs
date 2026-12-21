@@ -254,6 +254,25 @@ fn main() {
         }),
     );
 
+    // Night tap: the phone is already past midnight (its day is tomorrow) while the
+    // server's clock still says today. The ✅ must carry the phone's day.
+    let market = mc
+        .agenda(tomorrow.clone(), tomorrow.clone(), false)
+        .into_iter()
+        .find(|t| t.title.contains("Market"))
+        .unwrap();
+    mc.set_done(
+        TaskRef {
+            path: market.path.clone(),
+            line: market.line,
+            raw: market.raw.clone(),
+        },
+        market.text.clone(),
+        true,
+        tomorrow.clone(),
+    )
+    .unwrap();
+
     // Habits: +1 water from the widget, slip on sugar.
     mc.log_habit("su".into(), today.clone(), HabitOp::Plus, today.clone())
         .unwrap();
@@ -319,6 +338,11 @@ fn main() {
     check(
         "server: quick add with subtasks",
         tom.contains("ders çalış") && tom.contains("Defter"),
+    );
+    check(
+        "server: a tap after midnight is stamped with the phone's day",
+        tom.lines()
+            .any(|l| l.contains("[x] Market") && l.contains(&format!("✅ {tomorrow}"))),
     );
     check(
         "server: gym moved to tomorrow 19:00-20:30",

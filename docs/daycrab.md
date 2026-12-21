@@ -79,9 +79,11 @@ işaretlemede kısa bir renk parlaması ve resim geçişi kullanılır.
 
 ## Bilinen sınırlar
 
-- Sunucu `✅` tarihini UTC ile yazar; İstanbul'da 00:00-03:00 arası bitirilen görev bir
-  önceki güne yazılabilir. Düzeltmesi sunucu tarafında, bu değişiklikte sunucuya
-  dokunulmadı.
+- `✅` tarihini telefon belirler: telefon dokunulduğu anki günü (telefonun saat dilimiyle)
+  gönderir, sunucu onu yazar. Gece 23:59'da internetsiz yapılan, sabah gönderilen işaret de
+  o günde kalır. Bunun için sunucunun yeni imajı gerekir; eski sunucu bu alanı yok sayar ve
+  kendi gününü yazar. Gün gelmezse (web, eski uygulama) sunucu `TZ` ortam değişkenine bakar,
+  compose dosyasında `TZ: Europe/Istanbul` olmalı.
 - Telefondan alt görevli ilk görev o günün notunu şablonsuz oluşturur (`/append`).
   Ayrı `apps/daycrab` sunucusunda `/append` yok; DayCrab ana MindCrab sunucusuyla kullanılır.
 - Satır kaymasında aynı metinli iki görev varsa yeniden bulma yanlış olanı seçebilir.

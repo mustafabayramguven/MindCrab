@@ -112,6 +112,9 @@ struct TaskRef {
     path: String,
     line: usize,
     raw: String,
+    /// The client's own day (`YYYY-MM-DD`) for a `✅` stamp; the server's day if absent.
+    #[serde(default)]
+    today: Option<String>,
 }
 
 async fn api_add_task(
@@ -141,8 +144,15 @@ async fn api_toggle_task(
 ) -> ApiResult<Json<Value>> {
     run(&st.app, move |app| {
         Ok(Json(
-            serde_json::to_value(store::toggle_task(app, &r.path, r.line, &r.raw, "daycrab")?)
-                .unwrap(),
+            serde_json::to_value(store::toggle_task(
+                app,
+                &r.path,
+                r.line,
+                &r.raw,
+                r.today.as_deref(),
+                "daycrab",
+            )?)
+            .unwrap(),
         ))
     })
     .await
@@ -159,6 +169,8 @@ struct EditTaskReq {
     end: Option<String>,
     priority: Option<i32>,
     done: Option<bool>,
+    /// The client's own day (`YYYY-MM-DD`) for a `✅` stamp; the server's day if absent.
+    today: Option<String>,
 }
 
 async fn api_edit_task(
@@ -176,7 +188,13 @@ async fn api_edit_task(
         };
         Ok(Json(
             serde_json::to_value(store::edit_task(
-                app, &r.path, r.line, &r.raw, &e, "daycrab",
+                app,
+                &r.path,
+                r.line,
+                &r.raw,
+                &e,
+                r.today.as_deref(),
+                "daycrab",
             )?)
             .unwrap(),
         ))
@@ -394,9 +412,17 @@ mod tests {
             &rows[0].path,
             rows[0].line as usize,
             &rows[0].raw,
+            // The phone's day, e.g. a tap at 00:30 Istanbul time.
+            Some("2026-12-21"),
             "test",
         )
         .unwrap();
+        assert!(
+            a.vault
+                .read("Journal/2026-12-20.md")
+                .unwrap()
+                .contains("✅ 2026-12-21")
+        );
         assert!(
             store::list_tasks(&a, &TaskFilter::default())
                 .unwrap()

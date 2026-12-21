@@ -97,6 +97,18 @@ fn check_date(d: Option<&str>, what: &str, empty_ok: bool) -> AResult<()> {
     }
 }
 
+/// The day to stamp on a task: the client's own `YYYY-MM-DD` when it sends one, else
+/// the server's local day (`TZ` decides it, e.g. `TZ=Europe/Istanbul` in compose).
+fn client_day(today: Option<&str>) -> AResult<String> {
+    match today.map(str::trim).filter(|d| !d.is_empty()) {
+        Some(d) => {
+            check_date(Some(d), "today", false)?;
+            Ok(d.to_string())
+        }
+        None => Ok(chrono::Local::now().format("%Y-%m-%d").to_string()),
+    }
+}
+
 /// `HH:MM`, 00:00–23:59 (empty allowed when `empty_ok`).
 fn check_time(t: Option<&str>, what: &str, empty_ok: bool) -> AResult<()> {
     match t {
@@ -559,12 +571,26 @@ impl App {
         raw: &str,
         source: &str,
     ) -> AResult<WriteResult> {
+        self.toggle_task_on(path, line, raw, None, source)
+    }
+
+    /// Like [`Self::toggle_task`], but stamps `✅` with the client's own day (`today`,
+    /// `YYYY-MM-DD`) when it sends one. A phone knows the user's time zone and the moment
+    /// of the tap; the server's clock may be UTC, and a queued tap may arrive after midnight.
+    pub fn toggle_task_on(
+        &self,
+        path: &str,
+        line: usize,
+        raw: &str,
+        today: Option<&str>,
+        source: &str,
+    ) -> AResult<WriteResult> {
+        let today = client_day(today)?;
         let path = Vault::clean_note(path).map_err(|e| AppError::BadRequest(e.to_string()))?;
         if !self.vault.exists(&path) {
             return Err(not_found(&path));
         }
         let content = self.vault.read(&path)?;
-        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
         let new = tasks::toggle(&content, line, raw, &today).ok_or_else(|| {
             AppError::Conflict("the task changed meanwhile — reload and try again".into())
         })?;
@@ -646,6 +672,21 @@ impl App {
         e: &tasks::Edit,
         source: &str,
     ) -> AResult<WriteResult> {
+        self.edit_task_on(path, line, raw, e, None, source)
+    }
+
+    /// Like [`Self::edit_task`], with the client's own day for a `✅` stamp (see
+    /// [`Self::toggle_task_on`]).
+    pub fn edit_task_on(
+        &self,
+        path: &str,
+        line: usize,
+        raw: &str,
+        e: &tasks::Edit,
+        today: Option<&str>,
+        source: &str,
+    ) -> AResult<WriteResult> {
+        let today = client_day(today)?;
         check_date(e.due.as_deref(), "due", true)?;
         check_time(e.start.as_deref(), "start", true)?;
         check_time(e.end.as_deref(), "end", true)?;
@@ -661,7 +702,6 @@ impl App {
             return Err(not_found(&path));
         }
         let content = self.vault.read(&path)?;
-        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
         let new = tasks::edit(&content, line, raw, e, &today).ok_or_else(changed_meanwhile)?;
         self.write_note(&path, &new, Some(&crab_core::index::hash(&content)), source)
     }
@@ -1174,5 +1214,71 @@ mod tests {
         assert_eq!(a.base_query(&spec, None).unwrap().total, 2);
         let v = a.ai_view(Scope::full("x", false, false)).unwrap();
         assert_eq!(a.base_query(&spec, Some(&v)).unwrap().total, 1);
+    }
+    fn find(a: &App, path: &str, text: &str) -> TaskRow {
+        a.tasks(
+            &TaskFilter {
+                include_done: true,
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap()
+        .into_iter()
+        .find(|t| t.path == path && t.text.contains(text))
+        .unwrap()
+    }
+
+    /// A task ticked just after midnight (or queued offline before it) is stamped with
+    /// the day the client says, not the server's clock.
+    #[test]
+    fn toggle_uses_client_day() {
+        let (_d, a) = app();
+        a.write_note("Journal/x.md", "- [ ] gece işi\n- [ ] ikinci\n", None, "t")
+            .unwrap();
+        let t = find(&a, "Journal/x.md", "gece");
+        a.toggle_task_on(&t.path, t.line as usize, &t.raw, Some("2026-12-21"), "web")
+            .unwrap();
+        let c = a.read_note("Journal/x.md").unwrap().content;
+        assert!(c.contains("- [x] gece işi ✅ 2026-12-21"), "{c}");
+        // A bad day is refused and changes nothing.
+        let t = find(&a, "Journal/x.md", "ikinci");
+        let e = a.toggle_task_on(&t.path, t.line as usize, &t.raw, Some("21.12.2026"), "web");
+        assert!(e.is_err());
+        assert!(
+            a.read_note("Journal/x.md")
+                .unwrap()
+                .content
+                .contains("- [ ] ikinci")
+        );
+        // An empty day falls back to the server's own day.
+        a.toggle_task_on(&t.path, t.line as usize, &t.raw, Some(""), "web")
+            .unwrap();
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let c = a.read_note("Journal/x.md").unwrap().content;
+        assert!(c.contains(&format!("- [x] ikinci ✅ {today}")), "{c}");
+    }
+
+    #[test]
+    fn edit_done_uses_client_day() {
+        let (_d, a) = app();
+        a.write_note("Journal/y.md", "- [ ] rapor\n", None, "t")
+            .unwrap();
+        let t = find(&a, "Journal/y.md", "rapor");
+        let e = tasks::Edit {
+            done: Some(true),
+            ..Default::default()
+        };
+        a.edit_task_on(
+            &t.path,
+            t.line as usize,
+            &t.raw,
+            &e,
+            Some("2026-12-20"),
+            "web",
+        )
+        .unwrap();
+        let c = a.read_note("Journal/y.md").unwrap().content;
+        assert!(c.contains("✅ 2026-12-20"), "{c}");
     }
 }
