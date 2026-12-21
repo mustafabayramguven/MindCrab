@@ -465,6 +465,12 @@ impl MindCrab {
                 Pending::Create { path, content } => {
                     self.create_remote(client, path, content).map(|_| ())
                 }
+                Pending::Line {
+                    path,
+                    line,
+                    raw,
+                    new,
+                } => write_line(client, path, *line, raw, new),
                 Pending::Api {
                     endpoint,
                     body,
@@ -508,6 +514,7 @@ impl MindCrab {
                     st.pending.remove(0);
                     let path = match &op {
                         Pending::Toggle { path, .. }
+                        | Pending::Line { path, .. }
                         | Pending::Create { path, .. }
                         | Pending::Api { path, .. } => path.clone(),
                     };
@@ -965,6 +972,7 @@ impl MindCrab {
         {
             let mut st = self.state.lock().unwrap();
             self.save_local(&mut st, &path, &new)?;
+            let raw = checkbox_first(&mut st, &path, line, &raw);
             st.pending.push(Pending::Toggle {
                 path,
                 line,
@@ -1037,14 +1045,18 @@ impl MindCrab {
         let content = self.store.read_note(&parent.path)?;
         let (new, _) = tasks::insert_subtask(&content, parent.line as usize, &parent.raw, &line)
             .ok_or_else(changed)?;
-        self.save_local(&mut self.state.lock().unwrap(), &parent.path, &new)?;
+        let praw = {
+            let mut st = self.state.lock().unwrap();
+            self.save_local(&mut st, &parent.path, &new)?;
+            checkbox_first(&mut st, &parent.path, parent.line, &parent.raw)
+        };
         let body = serde_json::json!({
             "text": d.text,
             "due": draft.date.filter(|x| !x.is_empty()),
             "start": d.start,
             "end": d.end,
             "priority": draft.priority,
-            "parent": {"path": parent.path, "line": parent.line, "raw": parent.raw},
+            "parent": {"path": parent.path, "line": parent.line, "raw": praw},
         });
         self.queue_and_send(
             Pending::Api {
@@ -1093,9 +1105,13 @@ impl MindCrab {
         let content = self.store.read_note(&task.path)?;
         let new =
             tasks::edit(&content, task.line as usize, &task.raw, &e, &today).ok_or_else(changed)?;
-        self.save_local(&mut self.state.lock().unwrap(), &task.path, &new)?;
+        let raw = {
+            let mut st = self.state.lock().unwrap();
+            self.save_local(&mut st, &task.path, &new)?;
+            checkbox_first(&mut st, &task.path, task.line, &task.raw)
+        };
         let body = serde_json::json!({
-            "path": task.path, "line": task.line, "raw": task.raw,
+            "path": task.path, "line": task.line, "raw": raw,
             "text": change.text, "due": change.date, "start": change.start,
             "end": change.end, "priority": change.priority, "done": change.done,
             // The phone's day for a `✅` stamp, as for a toggle.
@@ -1117,9 +1133,13 @@ impl MindCrab {
         let content = self.store.read_note(&task.path)?;
         let new = tasks::delete(&content, task.line as usize, &task.raw, with_subtasks)
             .ok_or_else(changed)?;
-        self.save_local(&mut self.state.lock().unwrap(), &task.path, &new)?;
+        let raw = {
+            let mut st = self.state.lock().unwrap();
+            self.save_local(&mut st, &task.path, &new)?;
+            checkbox_first(&mut st, &task.path, task.line, &task.raw)
+        };
         let body = serde_json::json!({
-            "path": task.path, "line": task.line, "raw": task.raw, "subtree": with_subtasks,
+            "path": task.path, "line": task.line, "raw": raw, "subtree": with_subtasks,
         });
         self.queue_and_send(
             Pending::Api {
@@ -1342,6 +1362,62 @@ fn sort_day(v: &mut [TaskItem]) {
     });
 }
 
+/// A plain list item shown as a subtask gets its checkbox on the server first (a
+/// queued [`Pending::Line`]), so the task call that follows finds a task there.
+/// Returns the line to send with that call.
+fn checkbox_first(st: &mut State, path: &str, line: u32, raw: &str) -> String {
+    if !tasks::is_plain(raw) {
+        return raw.to_string();
+    }
+    let new = tasks::with_checkbox(raw);
+    st.pending.push(Pending::Line {
+        path: path.to_string(),
+        line,
+        raw: raw.to_string(),
+        new: new.clone(),
+    });
+    new
+}
+
+/// Replaces one line of the server's copy: at `line` when it still reads `raw`, else
+/// the nearest line that does. Done already when no line reads `raw` but one reads
+/// `new` (sent before); refused otherwise.
+fn write_line(
+    client: &Client,
+    path: &str,
+    line: u32,
+    raw: &str,
+    new: &str,
+) -> Result<(), CoreError> {
+    let n = client.note(path)?;
+    let mut lines: Vec<String> = n.content.split('\n').map(str::to_string).collect();
+    let same = |l: &String, want: &str| l.trim_end_matches('\r') == want.trim_end_matches('\r');
+    let at = (line as usize).checked_sub(1);
+    let idx = at
+        .filter(|&i| lines.get(i).is_some_and(|l| same(l, raw)))
+        .or_else(|| {
+            lines
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| same(l, raw))
+                .min_by_key(|(i, _)| i.abs_diff(at.unwrap_or(0)))
+                .map(|(i, _)| i)
+        });
+    let Some(i) = idx else {
+        return if lines.iter().any(|l| same(l, new)) {
+            Ok(())
+        } else {
+            Err(CoreError::Conflict {
+                msg: "changed".into(),
+            })
+        };
+    };
+    let cr = if lines[i].ends_with('\r') { "\r" } else { "" };
+    lines[i] = format!("{}{cr}", new.trim_end_matches('\r'));
+    let hash = Some(n.hash.as_str()).filter(|h| !h.is_empty());
+    client.put_note(path, &lines.join("\n"), hash)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1545,5 +1621,50 @@ mod tests {
         assert!(matches!(p, Pending::Toggle { today: None, .. }));
         let back = serde_json::to_string(&p).unwrap();
         assert!(!back.contains("today"));
+    }
+    /// Ticking a plain item first gives it its checkbox on the server, then ticks it.
+    #[test]
+    fn plain_subtask_tick_queues_checkbox_then_toggle() {
+        let dir = tempfile::tempdir().unwrap();
+        let mc = MindCrab::new(dir.path().to_string_lossy().into()).unwrap();
+        {
+            let mut st = mc.state.lock().unwrap();
+            let c = "- [ ] Antrenman\n    - Squat 4×5\n    - Bench 4×6\n";
+            mc.store_note(&mut st, "Spor/Antrenman.md", "Antrenman", c, 1, 10)
+                .unwrap();
+        }
+        let big = mc
+            .find_task("Spor/Antrenman.md".into(), "Antrenman".into(), 1)
+            .unwrap();
+        assert_eq!((big.subtasks_done, big.subtasks_total), (0, 2));
+        let sub = &mc.subtasks(big.path.clone(), big.line)[0];
+        mc.set_done(
+            TaskRef {
+                path: sub.path.clone(),
+                line: sub.line,
+                raw: sub.raw.clone(),
+            },
+            sub.text.clone(),
+            true,
+            "2026-12-21".into(),
+        )
+        .unwrap();
+        let content = mc.store.read_note("Spor/Antrenman.md").unwrap();
+        assert!(
+            content.contains("    - [x] Squat 4×5 ✅ 2026-12-21"),
+            "{content}"
+        );
+        let st = mc.state.lock().unwrap();
+        match &st.pending[..] {
+            [
+                Pending::Line { raw, new, .. },
+                Pending::Toggle { raw: traw, .. },
+            ] => {
+                assert_eq!(raw, "    - Squat 4×5");
+                assert_eq!(new, "    - [ ] Squat 4×5");
+                assert_eq!(traw, "    - [ ] Squat 4×5");
+            }
+            p => panic!("{p:?}"),
+        }
     }
 }

@@ -41,6 +41,15 @@ pub enum Pending {
         path: String,
         content: String,
     },
+    /// Gives a plain list item (`- Squat`) that DayCrab shows as a subtask its checkbox
+    /// on the server (`- [ ] Squat`), before the task call that follows it. Sent as a
+    /// whole-note write guarded by the server's hash.
+    Line {
+        path: String,
+        line: u32,
+        raw: String,
+        new: String,
+    },
     /// A task change already made on the device, sent as the same server call
     /// (`/tasks`, `/tasks/edit`, `/tasks/delete`). `path` is the note it touches.
     Api {

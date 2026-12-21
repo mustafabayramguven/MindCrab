@@ -44,6 +44,9 @@ static TASK: LazyLock<Regex> =
 /// Any list item (task or not), for the subtask stack.
 static ITEM: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^([ \t]*)(?:[-*+]|\d+[.)])(?:[ \t]|$)").unwrap());
+/// A list item without a checkbox: indent + marker + space, then the body.
+static PLAIN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(\s*(?:[-*+]|\d+[.)])\s+)(\S.*)$").unwrap());
 /// The parts of a task line: indent + marker + space, checkbox mark, body.
 static PARTS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(\s*(?:[-*+]|\d+[.)])\s+)\[([ xX/-])\]\s*(.*)$").unwrap());
@@ -236,8 +239,21 @@ pub fn parse(content: &str) -> Vec<Task> {
             stack.pop();
         }
         let parent = stack.iter().rev().find_map(|s| s.2.map(|_| s.1));
-        let task = TASK.captures(line).and_then(|c| {
-            let body = c[2].to_string();
+        // A plain list item right under a task counts as an open subtask, so a list
+        // like `- [ ] Antrenman` + `  - Squat 4×5` can be ticked item by item.
+        let under_task = stack.last().is_some_and(|s| s.2.is_some());
+        let found = TASK
+            .captures(line)
+            .map(|c| (c[1].to_string(), c[2].to_string()))
+            .or_else(|| {
+                (under_task && is_plain(line)).then(|| {
+                    (
+                        " ".to_string(),
+                        PLAIN.captures(line).unwrap()[2].to_string(),
+                    )
+                })
+            });
+        let task = found.and_then(|(mark, body)| {
             // An empty checkbox (e.g. a template placeholder `- [ ] `) is not a task.
             if body.trim().is_empty() {
                 return None;
@@ -246,7 +262,7 @@ pub fn parse(content: &str) -> Vec<Task> {
             let (time, end, text) = split_time(&strip_markers(&body));
             Some(Task {
                 line: i + 1,
-                done: matches!(&c[1], "x" | "X" | "-"),
+                done: matches!(mark.as_str(), "x" | "X" | "-"),
                 due: grab(&DUE),
                 scheduled: grab(&SCHED),
                 done_date: grab(&DONE),
@@ -269,6 +285,30 @@ pub fn parse(content: &str) -> Vec<Task> {
         stack.push((indent, i + 1, idx));
     }
     out
+}
+
+/// A list item with no checkbox (`- Squat 4×5`), which [`parse`] takes as a subtask
+/// when it sits right under a task.
+pub fn is_plain(line: &str) -> bool {
+    let l = line.trim_end_matches('\r');
+    PLAIN.is_match(l) && !PARTS.is_match(l) && !TASK.is_match(l)
+}
+
+/// The same item with an open checkbox: `- Squat` → `- [ ] Squat`. Other lines as is.
+pub fn with_checkbox(line: &str) -> String {
+    let cr = if line.ends_with('\r') { "\r" } else { "" };
+    let l = line.trim_end_matches('\r');
+    match PLAIN.captures(l).filter(|_| is_plain(l)) {
+        Some(c) => format!("{}[ ] {}{cr}", &c[1], &c[2]),
+        None => line.to_string(),
+    }
+}
+
+/// Like [`locate`], but a plain item there is given its checkbox first.
+fn locate_task(content: &str, line: usize, raw: &str) -> Option<(Vec<String>, usize)> {
+    let (mut lines, idx) = locate(content, line, raw)?;
+    lines[idx] = with_checkbox(&lines[idx]);
+    Some((lines, idx))
 }
 
 /// Splits `content` into lines keeping a trailing `\r` on each, and returns the
@@ -313,7 +353,7 @@ pub fn relocate(content: &str, line: usize, raw: &str, text: &str) -> Option<(us
 /// Toggles the task on `line` (1-based) if that line still equals `raw`.
 /// Adds/removes a `✅ date` stamp like the Tasks plugin. Returns the new content.
 pub fn toggle(content: &str, line: usize, raw: &str, today: &str) -> Option<String> {
-    let (mut lines, idx) = locate(content, line, raw)?;
+    let (mut lines, idx) = locate_task(content, line, raw)?;
     let cur = lines[idx].trim_end_matches('\r').to_string();
     let c = TASK.captures(&cur)?;
     let mark = c.get(1)?;
@@ -419,7 +459,7 @@ pub fn new_line(
 /// Rewrites the task on `line` if it still equals `raw`. Returns the new content, or
 /// `None` when the line changed or is no task.
 pub fn edit(content: &str, line: usize, raw: &str, e: &Edit, today: &str) -> Option<String> {
-    let (mut lines, idx) = locate(content, line, raw)?;
+    let (mut lines, idx) = locate_task(content, line, raw)?;
     let cur = lines[idx].trim_end_matches('\r').to_string();
     let c = PARTS.captures(&cur)?;
     let prefix = c[1].to_string();
@@ -528,7 +568,7 @@ pub fn insert_subtask(
 /// Removes the task on `line` (if it still equals `raw`), with its subtasks when
 /// `subtree` is set.
 pub fn delete(content: &str, line: usize, raw: &str, subtree: bool) -> Option<String> {
-    let (mut lines, idx) = locate(content, line, raw)?;
+    let (mut lines, idx) = locate_task(content, line, raw)?;
     TASK.captures(lines[idx].trim_end_matches('\r'))?;
     let end = if subtree {
         subtree_end(&lines, idx)
@@ -711,7 +751,9 @@ mod tests {
                 ("A", None),
                 ("A1", Some(1)),
                 ("A1a", Some(2)),
-                ("A2 under a bullet", Some(1)),
+                // A plain bullet under a task counts as a subtask too.
+                ("note", Some(1)),
+                ("A2 under a bullet", Some(4)),
                 ("orphan", None),
                 ("B", None),
                 ("after paragraph", None),
@@ -840,5 +882,48 @@ mod tests {
         assert_eq!(n, "- [ ] 10:00 a\r\n- [ ] b\r\n");
         let (n, _) = insert_subtask(c, 1, "- [ ] a", "- [ ] s").unwrap();
         assert_eq!(n, "- [ ] a\r\n    - [ ] s\r\n- [ ] b\r\n");
+    }
+    #[test]
+    fn plain_items_under_a_task_are_subtasks() {
+        let c = "- [ ] Antrenman 📅 2026-12-21\n    - Squat 4×5\n    - Bench 4×6\n        - Çektiğim: 40 kg\n- Bir not\n    - altında\n- [ ] \n";
+        let t = parse(c);
+        let texts: Vec<_> = t.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            ["Antrenman", "Squat 4×5", "Bench 4×6", "Çektiğim: 40 kg"]
+        );
+        assert_eq!(t[1].parent, Some(1));
+        assert_eq!(t[3].parent, Some(3));
+        assert!(t.iter().all(|t| !t.done));
+        assert!(is_plain("    - Squat 4×5") && !is_plain("- [ ] Squat") && !is_plain("Squat"));
+        assert_eq!(with_checkbox("    - Squat\r"), "    - [ ] Squat\r");
+
+        let ticked = toggle(c, 2, "    - Squat 4×5", "2026-12-21").unwrap();
+        assert!(
+            ticked.contains("    - [x] Squat 4×5 ✅ 2026-12-21\n"),
+            "{ticked}"
+        );
+        let back = toggle(
+            &ticked,
+            2,
+            "    - [x] Squat 4×5 ✅ 2026-12-21",
+            "2026-12-21",
+        )
+        .unwrap();
+        assert!(back.contains("    - [ ] Squat 4×5\n"), "{back}");
+        let e = Edit {
+            text: Some("Squat 5×5".into()),
+            ..Default::default()
+        };
+        assert!(
+            edit(c, 2, "    - Squat 4×5", &e, "2026-12-21")
+                .unwrap()
+                .contains("    - [ ] Squat 5×5\n")
+        );
+        assert!(
+            !delete(c, 3, "    - Bench 4×6", false)
+                .unwrap()
+                .contains("Bench")
+        );
     }
 }
