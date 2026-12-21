@@ -374,6 +374,7 @@ impl MindCrab {
         {
             let mut st = self.state.lock().unwrap();
             self.save_local(&mut st, &task.path, &new)?;
+            let raw = crate::checkbox_first(&mut st, &task.path, line as u32, &raw);
             st.pending.push(Pending::Toggle {
                 path: task.path.clone(),
                 line: line as u32,

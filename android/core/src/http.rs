@@ -35,6 +35,9 @@ pub struct RemoteNoteBody {
     pub title: String,
     pub content: String,
     pub mtime: i64,
+    /// The server's hash of `content`, for a write that must not overwrite a newer copy.
+    #[serde(default)]
+    pub hash: String,
 }
 
 pub enum TreeResult {
@@ -185,6 +188,25 @@ impl Client {
     ) -> Result<(), CoreError> {
         self.post_json("/tasks/toggle", &toggle_body(path, line, raw, today))
             .map(|_| ())
+    }
+
+    /// `PUT /note`: replaces a note, refused (409) when the server copy no longer has
+    /// `expected_hash`.
+    pub fn put_note(
+        &self,
+        path: &str,
+        content: &str,
+        expected_hash: Option<&str>,
+    ) -> Result<(), CoreError> {
+        let body =
+            serde_json::json!({"path": path, "content": content, "expected_hash": expected_hash});
+        let mut r = self
+            .agent
+            .put(&self.url("/note"))
+            .header("Authorization", &self.auth)
+            .send_json(&body)
+            .map_err(Self::net)?;
+        Self::check(&mut r)
     }
 
     /// A task call (`/tasks`, `/tasks/edit`, `/tasks/delete`) with a ready JSON body.

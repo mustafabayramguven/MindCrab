@@ -27,6 +27,12 @@ Mantığın tamamı Rust çekirdekte; Kotlin tarafı yalnızca gösterir ve ça�
   sanılmaz.
 - **Büyük görev + alt görevler:** her alt görev hem uygulamada hem Büyük görev
   widget'ında tek tek işaretlenir; widget'tan alt görev de eklenir.
+  Görevin altına girintili yazılmış düz maddeler (`- Squat 4×5`, kutusuz) da
+  alt görev sayılır. Biri ilk kez işaretlenince ya da düzenlenince notta o satır
+  kutulu hale gelir (`- [x] Squat 4×5 ✅ tarih`); dokunulmayan satırlar olduğu
+  gibi kalır. Büyük görev widget'ının seçim listesinde yalnızca alt görevi olan
+  görevler çıkar. Bu şimdilik telefon uygulamasında: web ve MCP düz maddeleri
+  görev olarak listelemez.
 - **Zincir:** bir günde en az bir görev bitirmek veya iyi bir alışkanlığı tutmak zinciri
   sürdürür. Ayda 2 dondurma hakkı, haftalık hedef, 7/30/100/365. günde kutlama.
 - **Alışkanlıklar:** işaretli, sayılı (widget'tan +1), haftalık hedefli ve kötü alışkanlık.

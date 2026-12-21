@@ -39,6 +39,16 @@ for n in range(-7, 0):
     - [ ] Özet
 """)
 
+(vault / "Spor").mkdir(exist_ok=True)
+# Moves written as plain bullets, not checkboxes: they still count as subtasks.
+(vault / "Spor" / "Antrenman takvimi.md").write_text("""# Antrenman takvimi
+
+- [ ] Antrenman
+    - Squat 4×5
+    - Bench press 4×6
+    - Barbell row 3×8
+""")
+
 log = []
 # Habits kept until 12 days ago, then a gap, so the chain today is exactly 7
 # (6 done days + today) and the 7-day celebration shows.

@@ -273,6 +273,28 @@ fn main() {
     )
     .unwrap();
 
+    // Plain bullets under a task are its subtasks; ticking one gives it a checkbox.
+    let gym = mc.find_task("Spor/Antrenman takvimi.md".into(), "Antrenman".into(), 3);
+    check(
+        "plain bullets under a task count as 0/3 subtasks",
+        gym.as_ref()
+            .is_some_and(|t| t.subtasks_total == 3 && t.subtasks_done == 0),
+    );
+    if let Some(gym) = gym {
+        let squat = mc.subtasks(gym.path.clone(), gym.line).remove(0);
+        mc.set_done(
+            TaskRef {
+                path: squat.path.clone(),
+                line: squat.line,
+                raw: squat.raw.clone(),
+            },
+            squat.text.clone(),
+            true,
+            today.clone(),
+        )
+        .unwrap();
+    }
+
     // Habits: +1 water from the widget, slip on sugar.
     mc.log_habit("su".into(), today.clone(), HabitOp::Plus, today.clone())
         .unwrap();
@@ -348,6 +370,14 @@ fn main() {
         "server: gym moved to tomorrow 19:00-20:30",
         day.contains(&format!("19:00 - 20:30 Spor salonu #spor 📅 {tomorrow}"))
             || tom.contains("19:00 - 20:30 Spor salonu"),
+    );
+
+    let gym = read("Spor/Antrenman takvimi.md");
+    println!("---- Spor/Antrenman takvimi.md\n{gym}");
+    check(
+        "server: ticked plain move got a checkbox and ✅, others got none",
+        gym.contains(&format!("    - [x] Squat 4×5 ✅ {today}\n"))
+            && gym.contains("    - Bench press 4×6\n"),
     );
 
     println!("{fails} failed");
