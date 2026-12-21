@@ -27,6 +27,8 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Whatshot
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -131,6 +133,9 @@ fun DayCrabRoot(vm: MainViewModel) {
                     exit = scaleOut() + fadeOut(),
                 ) {
                     ExtendedFloatingActionButton(
+                        modifier = Modifier.semantics {
+                            contentDescription = if (vm.screen == Screen.Habits) "Yeni alışkanlık" else "Yeni görev"
+                        },
                         onClick = {
                             when (vm.screen) {
                                 Screen.Habits -> {

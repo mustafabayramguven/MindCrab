@@ -53,7 +53,7 @@ shot 06-stats 2
 ui taplast "Ayarlar"
 shot 07-settings 1.5
 ui taplast "Bugün"
-ui tap "Görev"
+ui tap "Yeni görev"
 sleep 1
 adb shell input text "saat%s10%sders%scalis%s#okul"
 shot 08-quickadd 1.5
@@ -75,14 +75,17 @@ shot 14-widgets-scrolled 1.5
 end
 
 step bigtask
+# Start clean so the other widgets' sessions from the step before don't hold the big one up.
+adb shell input keyevent 3
+sleep 3
 adb shell am start -W -n app.daycrab/.e2e.WidgetHostActivity --es only big --es pick Tez
-shot 15-bigtask 4
+shot 15-bigtask 10
 ui tap "Bulgular"
 shot 16-bigtask-tick 2.5
 end
 
 step logs
-adb logcat -d | grep -E "DayCrab|Glance|AppWidget|FATAL|E AndroidRuntime" | tail -80
+adb logcat -d | grep -E "DayCrab|Glance|AppWidget|FATAL|E AndroidRuntime" | grep -v "	at " | tail -150
 end
 
 step server

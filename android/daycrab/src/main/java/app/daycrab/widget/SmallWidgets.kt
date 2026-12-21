@@ -118,24 +118,18 @@ private fun ChainContent(d: ChainData) {
                 Text("$n. güne ${n - c.streak} gün", style = TextStyle(color = colors.onSurfaceVariant, fontSize = 11.sp))
             }
         }
+        // Glance allows at most 10 children in a Row, so the week's dots are one picture.
+        val week = c.days.takeLast(7).map { it.active }
+        val left = c.freezesLeft.toInt()
+        val used = c.freezesUsed.toInt()
         Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            c.days.takeLast(7).forEach { day ->
-                Box(
-                    GlanceModifier.size(10.dp).cornerRadius(5.dp)
-                        .background(if (day.active) ColorProvider(Fire) else colors.surfaceVariant),
-                ) {}
-                Spacer(GlanceModifier.width(3.dp))
-            }
+            Image(
+                ImageProvider(dotsBitmap(context, week, 10, Fire, Color(0x33888888))),
+                null,
+            )
             Spacer(GlanceModifier.defaultWeight())
-            repeat((c.freezesLeft + c.freezesUsed).toInt()) { i ->
-                Text(
-                    "❄",
-                    style = TextStyle(
-                        color = if (i < c.freezesLeft.toInt()) ColorProvider(Ice) else colors.surfaceVariant,
-                        fontSize = 12.sp,
-                    ),
-                )
-            }
+            if (left > 0) Text("❄".repeat(left), style = TextStyle(color = ColorProvider(Ice), fontSize = 12.sp))
+            if (used > 0) Text("❄".repeat(used), style = TextStyle(color = colors.surfaceVariant, fontSize = 12.sp))
         }
     }
 }

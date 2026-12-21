@@ -183,6 +183,23 @@ internal fun heatBitmap(context: Context, levels: List<Float>, cellDp: Int, colo
     return bmp
 }
 
+/** A row of day dots (filled when the day kept the chain) drawn into one bitmap. */
+internal fun dotsBitmap(context: Context, days: List<Boolean>, dotDp: Int, on: Color, off: Color): Bitmap {
+    val d = context.resources.displayMetrics.density
+    val dot = dotDp * d
+    val gap = 3 * d
+    val n = days.size.coerceAtLeast(1)
+    val bmp = Bitmap.createBitmap((n * dot + (n - 1) * gap).toInt().coerceAtLeast(1), dot.toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+    val c = android.graphics.Canvas(bmp)
+    val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    days.forEachIndexed { i, active ->
+        p.color = (if (active) on else off).toArgb()
+        val x = i * (dot + gap)
+        c.drawOval(RectF(x, 0f, x + dot, dot), p)
+    }
+    return bmp
+}
+
 /** A stable list id for Glance lazy lists, so rows don't jump or swap their taps. */
 internal fun itemId(key: String): Long {
     var h = 1125899906842597L
