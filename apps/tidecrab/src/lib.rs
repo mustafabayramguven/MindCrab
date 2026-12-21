@@ -111,8 +111,11 @@ pub struct Config {
     pub youtube: Option<Creds>,
     pub instagram: Option<Creds>,
     pub tiktok: Option<Creds>,
-    /// A long-lived Instagram token pasted from the Meta dashboard (no OAuth round trip).
+    /// A long-lived Instagram token pasted from the Meta dashboard (no OAuth round trip):
+    /// `IGAA...` (Instagram Login) or `EAA...` (Facebook Login, system user).
     pub instagram_token: Option<String>,
+    /// Instagram account id to read with a Facebook Login token (else found from its pages).
+    pub instagram_user: Option<u64>,
     /// TikTok API for Business app id and secret (Accounts API).
     pub tiktok_business: Option<Creds>,
     /// The app's "TikTok account holder authorization URL" from the TikTok for Business portal.
@@ -161,6 +164,7 @@ impl Config {
                 "TIDECRAB_TIKTOK_CLIENT_SECRET",
             ),
             instagram_token: env("TIDECRAB_IG_TOKEN"),
+            instagram_user: env("TIDECRAB_IG_USER_ID").and_then(|v| v.trim().parse().ok()),
             tiktok_business: creds("TIDECRAB_TTB_APP_ID", "TIDECRAB_TTB_SECRET"),
             tiktok_business_auth: env("TIDECRAB_TTB_AUTH_URL"),
             youtube_revenue: env("TIDECRAB_YT_REVENUE")
@@ -194,6 +198,7 @@ impl Config {
             max: self.max_items,
             retention: self.retention_videos,
             revenue: self.youtube_revenue,
+            ig_user: self.instagram_user,
         }
     }
 
@@ -213,6 +218,8 @@ pub struct Options {
     pub retention: usize,
     /// YouTube revenue (monetized channels only).
     pub revenue: bool,
+    /// Instagram account to read with a Facebook Login token.
+    pub ig_user: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -420,10 +427,28 @@ impl Social {
     pub fn new(sink: Arc<dyn Sink>, data: &Path, cfg: Config) -> Result<Arc<Social>> {
         std::fs::create_dir_all(data)?;
         let tokens = tokens::Store::open(data.join("social_tokens.json"))?;
-        if let Some(t) = &cfg.instagram_token
-            && tokens.get(Platform::Instagram).is_none()
-        {
-            tokens.put(Platform::Instagram, Token::long_lived(t.clone(), None))?;
+        if let Some(t) = &cfg.instagram_token {
+            // A token pasted into .env wins over the stored one whenever it
+            // changes; an unchanged one keeps its refreshed copy.
+            let mark = tokens::fingerprint(t);
+            match tokens.get(Platform::Instagram) {
+                Some(s) if s.source.as_deref() == Some(mark.as_str()) => {}
+                // Stored by an older TideCrab from an Instagram Login token in
+                // .env and maybe refreshed since: keep it, now marked.
+                Some(mut s)
+                    if s.source.is_none()
+                        && !instagram::is_facebook(t)
+                        && !instagram::is_facebook(&s.access) =>
+                {
+                    s.source = Some(mark);
+                    tokens.put(Platform::Instagram, s)?;
+                }
+                _ => {
+                    let mut tok = Token::long_lived(t.clone(), None);
+                    tok.source = Some(mark);
+                    tokens.put(Platform::Instagram, tok)?;
+                }
+            }
         }
         Ok(Arc::new(Social {
             cfg,
@@ -603,7 +628,8 @@ impl Social {
             }
             Platform::Instagram => {
                 // Long-lived tokens last 60 days and can be refreshed once a day old.
-                if now - tok.obtained_at < 7 * 86400 {
+                // Facebook Login tokens (system users) don't expire and can't be refreshed.
+                if instagram::is_facebook(&tok.access) || now - tok.obtained_at < 7 * 86400 {
                     return Ok(tok);
                 }
                 match instagram::refresh(&self.http, &tok.access) {
@@ -625,6 +651,9 @@ impl Social {
         }
         if t.user.is_none() {
             t.user = tok.user.clone();
+        }
+        if t.source.is_none() {
+            t.source = tok.source.clone();
         }
         self.tokens.put(p, t.clone())?;
         Ok(t)

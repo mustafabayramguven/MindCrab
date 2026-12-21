@@ -129,6 +129,16 @@ reddeder; TideCrab bunu bir kez not eder ve gelirsiz devam eder.
 
 Hesabın **Business** ya da **Creator** (profesyonel) olmalı. Kişisel hesap API'ye kapalı.
 
+Meta'da iki giriş yolu var ve TideCrab ikisini de okur; token'ın başından hangisi olduğunu
+kendisi anlar, aynı notlara aynı verileri yazar:
+
+- **Instagram Login** (`IGAA...` token): eski uygulamalarda var. Aşağıdaki ilk yol.
+- **Facebook Login / Unified login** (`EAA...` token): yeni açılan uygulamalarda yalnızca bu
+  var. Panelde "API setup with Instagram login is not available for newer apps" yazıyorsa
+  ikinci yolu izle.
+
+### Yol 1: Instagram Login (eski uygulamalar)
+
 1. [Meta for Developers](https://developers.facebook.com/)'ta bir uygulama aç ve
    **Instagram API with Instagram Login** kullanımını ekle.
 2. Instagram hesabını uygulamaya ekle (geliştirme modunda tester olarak).
@@ -139,6 +149,47 @@ Hesabın **Business** ya da **Creator** (profesyonel) olmalı. Kişisel hesap AP
 Kolay yol: aynı panelden hesabın için bir token üretip `TIDECRAB_IG_TOKEN` olarak yazabilirsin;
 o zaman **Bağla** adımı gerekmez. Uzun ömürlü token 60 gün geçerli, TideCrab haftada bir
 yeniler.
+
+### Yol 2: Facebook Login, sistem kullanıcısı tokenı (yeni uygulamalar)
+
+Bu yolda TideCrab'in **Bağla** düğmesi kullanılmaz: Meta'dan süresiz bir token alıp
+`.env`'ye yazarsın, TideCrab onunla `graph.facebook.com` üzerinden okur. Meta'nın panelleri
+sık değişir; düğme adları biraz farklı olabilir.
+
+1. Instagram hesabını profesyonel yap ve bir **Facebook sayfasına bağla** (Instagram
+   ayarları > Hesap türü ve araçlar, ya da sayfanın ayarlarından "Bağlı hesaplar").
+2. [Meta Business Suite](https://business.facebook.com/)'te bir **işletme portföyü**
+   (business portfolio) aç ya da varolanı kullan; Facebook sayfasını ve Instagram hesabını
+   portföye ekle.
+3. [Meta for Developers](https://developers.facebook.com/)'ta **Business** türünde bir
+   uygulama aç ve aynı portföye bağla. Instagram kullanım senaryosunu ekle; panel
+   "API setup with Facebook login" sunacak.
+4. Geliştirme modunda kendi Instagram hesabını **Instagram Tester** olarak ekle ve daveti
+   Instagram'dan (Ayarlar > Uygulamalar ve web siteleri > Test davetleri) kabul et.
+5. **Facebook Login for Business > Configurations**'ta **Create new configuration** ile bir
+   yapılandırma aç (ad: TideCrab). Varlık olarak Instagram hesabını seç. İzinler:
+   `instagram_basic`, `instagram_manage_insights`, `pages_show_list`,
+   `pages_read_engagement`. Mesaj, yorum ve paylaşım izinlerine gerek yok. Panel dönüş
+   adresi isterse `https://ALAN/callback/instagram` yazabilirsin; TideCrab bu yolda onu
+   kullanmaz.
+6. Business Suite'te **Ayarlar > Kullanıcılar > Sistem kullanıcıları**'ndan bir sistem
+   kullanıcısı aç, ona sayfayı, Instagram hesabını ve uygulamayı ata.
+7. Sistem kullanıcısında **Generate token** (Token oluştur): uygulamayı seç, süreyi
+   **Never** (süresiz) yap, 5. adımdaki izinleri işaretle. Çıkan `EAA...` tokenı
+   **yalnızca bir kez** gösterilir.
+8. Tokenı `.env`'ye `TIDECRAB_IG_TOKEN=EAA...` olarak yaz ve TideCrab'i yeniden başlat
+   (`docker compose --profile stats up -d --no-deps tidecrab`). `.env`'deki token
+   değişince TideCrab eskisini bırakıp yenisini kullanır.
+
+TideCrab Instagram hesabını tokenın sayfalarından kendisi bulur. Birden fazla hesap varsa
+ya da bulamazsa Instagram hesap kimliğini (17841… ile başlayan sayı) `.env`'ye
+`TIDECRAB_IG_USER_ID` olarak yaz. Kimliği Graph API Explorer'da
+`me/accounts?fields=instagram_business_account` ile görebilirsin.
+
+Sistem kullanıcısı tokenının süresi dolmaz, TideCrab onu yenilemeye çalışmaz. Bir izin
+eksikse TideCrab hangisi olduğunu ve neyin okunamadığını sayfadaki Instagram kartında ve
+`docker logs tidecrab`'de yazar (ör. `instagram_manage_insights` yoksa yalnızca profil ve
+gönderi sayıları gelir, istatistik gelmez).
 
 Veri: takipçi, takip, gönderi sayısı; gönderi/Reel başına beğeni, yorum ve (izin varsa)
 izlenme, erişim, kaydetme, paylaşım, etkileşim, profil ziyareti, takip, ortalama izleme ve
@@ -220,6 +271,8 @@ API'de olmayanlar:
 | `TIDECRAB_COOKIE_SECURE` | `false` | HTTPS arkasındaysa `true` |
 | `TIDECRAB_PUBLIC_URL` | istek adresi | OAuth dönüş adresinin başı |
 | `TIDECRAB_INTERVAL` | `360` | Kaç dakikada bir çekilsin (en az 15) |
+| `TIDECRAB_IG_TOKEN` | | Elle üretilmiş Instagram tokenı (`IGAA...` ya da `EAA...`); değişince yenisi kullanılır |
+| `TIDECRAB_IG_USER_ID` | bulunur | `EAA...` tokenla okunacak Instagram hesabının kimliği |
 | `TIDECRAB_MAX_ITEMS` | `200` | Platform başına en yeni kaç içerik (en çok 1000) |
 | `TIDECRAB_RETENTION_VIDEOS` | `20` | İzleyici tutma eğrisi çekilecek en yeni video sayısı (en çok 200) |
 | `TIDECRAB_YT_REVENUE` | | `1`: YouTube gelirini de iste (İş Ortağı Programı gerekir) |
@@ -271,6 +324,11 @@ MindCrab'in kendisi bundan etkilenmez; istatistik kodu MindCrab'in içinde deği
   ile birebir aynı olmalı (http/https, sondaki eğik çizgi dahil).
 - YouTube her hafta kopuyorsa uygulama hâlâ *Testing* durumunda.
 - Instagram "insights unavailable" uyarısı: hesap profesyonel değil ya da insights izni verilmedi.
+- Instagram "the token lacks the … permission": sistem kullanıcısı tokenını o izin
+  işaretli olarak yeniden üret, `.env`'yi güncelle, TideCrab'i yeniden başlat.
+- Instagram "no Instagram professional account is linked": Instagram hesabı bir Facebook
+  sayfasına bağlı değil ya da sayfa sistem kullanıcısına atanmadı; `TIDECRAB_IG_USER_ID`
+  vermek de çözer.
 - "revenue skipped": kanal İş Ortağı Programı'nda değil ya da gelir izni için YouTube
   yeniden bağlanmadı.
 - TikTok İşletme 401/403: Accounts API başvurusu henüz onaylanmadı ya da kapsamlar eksik.
