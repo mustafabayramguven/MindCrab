@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tiny adb helpers: tap a node by its text or description, wait for text."""
+"""Tiny adb helpers: tap a node by its text or description, wait for text, type."""
 import re
 import subprocess
 import sys
@@ -54,8 +54,37 @@ def dismiss_anr():
     return False
 
 
+def focused_field():
+    root = dump()
+    if root is None:
+        return False
+    return any(n.get("focused") == "true" and "EditText" in (n.get("class") or "") for n in root.iter("node"))
+
+
+def type_text(text, tries):
+    """Waits for a focused text field, types into it and checks the text landed."""
+    for _ in range(2):
+        for _ in range(tries):
+            if focused_field():
+                break
+            time.sleep(1)
+        else:
+            print(f"NOT FOUND: a focused text field. On screen: {LAST_TEXTS[:80]}")
+            return 1
+        subprocess.run(["adb", "shell", "input", "text", text.replace(" ", "%s")])
+        for _ in range(5):
+            time.sleep(1)
+            if find(text):
+                print(f"typed '{text}'")
+                return 0
+    print(f"NOT TYPED: '{text}'. On screen: {LAST_TEXTS[:80]}")
+    return 1
+
+
 def main():
     cmd, text = sys.argv[1], sys.argv[2]
+    if cmd == "type":
+        return type_text(text, int(sys.argv[3]) if len(sys.argv) > 3 else 10)
     tries = int(sys.argv[3]) if len(sys.argv) > 3 else 10
     for _ in range(tries):
         if dismiss_anr():

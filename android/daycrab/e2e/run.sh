@@ -54,8 +54,8 @@ ui taplast "Ayarlar"
 shot 07-settings 1.5
 ui taplast "Bugün"
 ui tap "Yeni görev"
-sleep 1
-adb shell input text "saat%s10%sders%scalis%s#okul"
+# Type only once the field has focus, and check the text is there before Enter.
+ui type "saat 10 ders calis #okul"
 shot 08-quickadd 1.5
 adb shell input keyevent 66
 shot 09-after-add 2

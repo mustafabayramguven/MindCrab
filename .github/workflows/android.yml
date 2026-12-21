@@ -19,6 +19,9 @@ env:
 jobs:
   apk:
     runs-on: ubuntu-24.04
+    outputs:
+      signing: ${{ steps.sign.outputs.kind }}
+      cert: ${{ steps.certs.outputs.cert }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
@@ -62,7 +65,10 @@ jobs:
           mkdir -p ../daycrab/src/main/java/app/mindcrab
           cp -r ../app/src/main/java/app/mindcrab/core ../daycrab/src/main/java/app/mindcrab/
 
+      # Set the four ANDROID_* secrets once with scripts/android-signing-key.sh, so every
+      # build is signed with the same key and installs over the last one.
       - name: Signing key
+        id: sign
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -77,6 +83,7 @@ jobs:
               echo "ANDROID_KEY_ALIAS=$KEY_ALIAS"
               echo "ANDROID_KEY_PASSWORD=$KEY_PASS"
             } >> "$GITHUB_ENV"
+            echo "kind=fixed" >> "$GITHUB_OUTPUT"
           else
             echo "::notice::No ANDROID_KEYSTORE_BASE64 secret: the APK is signed with a throwaway key, so it won't install over an earlier build."
             keytool -genkeypair -keystore "$RUNNER_TEMP/release.jks" -storepass throwaway -keypass throwaway \
@@ -87,6 +94,7 @@ jobs:
               echo "ANDROID_KEY_ALIAS=mindcrab"
               echo "ANDROID_KEY_PASSWORD=throwaway"
             } >> "$GITHUB_ENV"
+            echo "kind=throwaway" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Build APK
@@ -102,6 +110,21 @@ jobs:
           cp android/daycrab/build/outputs/apk/release/daycrab-release.apk "daycrab-dist/daycrab-android-${MINDCRAB_VERSION:-dev}.apk"
           cp android/daycrab/build/outputs/apk/debug/daycrab-debug.apk e2e-apk/daycrab-debug.apk
           ls -la dist daycrab-dist e2e-apk
+
+      # Both apps must carry the same certificate; its fingerprint is printed so two
+      # builds can be compared, and goes into the android-latest notes.
+      - name: Signing certificate
+        id: certs
+        run: |
+          signer=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner
+          fp() { "$signer" verify --print-certs "$1" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1; }
+          a=$(fp dist/*.apk); d=$(fp daycrab-dist/*.apk)
+          echo "mindcrab-android: $a"
+          echo "daycrab-android:  $d"
+          echo "signing key: ${{ steps.sign.outputs.kind }}"
+          [ -n "$a" ] && [ "$a" = "$d" ] || { echo "::error::The two APKs are not signed with the same certificate"; exit 1; }
+          echo "cert=$a" >> "$GITHUB_OUTPUT"
+          echo "### Signing: ${{ steps.sign.outputs.kind }} key, SHA-256 \`$a\`" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -214,7 +237,14 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
+          SIGNING: ${{ needs.apk.outputs.signing }}
+          CERT: ${{ needs.apk.outputs.cert }}
         run: |
+          if [ "$SIGNING" = fixed ]; then
+            sig="Signed with the fixed key (certificate SHA-256 $CERT), so it installs over an earlier build signed the same way."
+          else
+            sig="Signed with a throwaway key: uninstall the app before installing this one. Set the signing secrets with scripts/android-signing-key.sh to stop this."
+          fi
           mv dist/*.apk dist/mindcrab-android.apk
           mv daycrab-dist/*.apk dist/daycrab-android.apk
           (cd dist && sha256sum mindcrab-android.apk daycrab-android.apk > SHA256SUMS)
@@ -222,4 +252,4 @@ jobs:
           gh release create android-latest dist/mindcrab-android.apk dist/daycrab-android.apk dist/SHA256SUMS \
             --prerelease --latest=false --target "$GITHUB_SHA" \
             --title "MindCrab + DayCrab Android (test)" \
-            --notes "Test build from ${GITHUB_REF_NAME} at ${GITHUB_SHA::7}, replaced on every green build. mindcrab-android.apk is the notebook app, daycrab-android.apk the separate day, habit and widget app. Full releases come from v* tags."
+            --notes "Test build from ${GITHUB_REF_NAME} at ${GITHUB_SHA::7}, replaced on every green build. mindcrab-android.apk is the notebook app, daycrab-android.apk the separate day, habit and widget app. Full releases come from v* tags. $sig"
