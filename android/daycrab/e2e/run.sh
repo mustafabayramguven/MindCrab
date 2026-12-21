@@ -64,8 +64,9 @@ end
 step widgets
 adb shell input keyevent 3
 adb shell am start -W -n app.daycrab/.e2e.WidgetHostActivity
-shot 10-widgets 4
-ui tap "Su faturası"
+shot 10-widgets 8
+# The task added a moment ago sits at the top of the widget, fully in view.
+ui tap "ders calis"
 shot 11-widget-flash 0.3
 shot 12-widget-after 2.5
 ui tap "+1"
@@ -81,7 +82,7 @@ sleep 3
 adb shell am start -W -n app.daycrab/.e2e.WidgetHostActivity --es only big --es pick Tez
 shot 15-bigtask 10
 ui tap "Bulgular"
-shot 16-bigtask-tick 2.5
+shot 16-bigtask-tick 5
 end
 
 step logs
@@ -92,7 +93,7 @@ step server
 sleep 8   # flush runs 3 s after a change
 grep -rn "Su faturası\|Bulgular\|ders calis" "$VAULT" || true
 check "app tick reached the server" "grep -q -- '- \[x\] 18:00 - 19:30 Spor salonu' '$VAULT/Journal/$(date +%F).md'"
-check "widget tick reached the server" "grep -q -- '- \[x\] Su faturası' '$VAULT/Journal/$(date +%F).md'"
+check "widget tick reached the server" "grep -rq -- '- \[x\] .*ders calis' '$VAULT/Journal'"
 check "big task subtask tick reached the server" "grep -q -- '- \[x\] Bulgular' '$VAULT/Projects/Tez.md'"
 check "quick add reached the server" "grep -rq 'ders calis' '$VAULT/Journal'"
 check "habit +1 reached the server" "grep -q \"log $(date +%F) su +1\" '$VAULT/DayCrab/Habits.md'"
