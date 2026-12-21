@@ -116,7 +116,9 @@ fun CalendarScreen(
 
     LaunchedEffect(day, timelineTop) {
         if (timelineTop > 0f) {
-            val nowH = if (day == LocalDate.now()) (LocalTime.now().hour - 1).coerceAtLeast(0) else 7
+            // Today opens an hour before now; at night (before 6) and on other days it opens at 7.
+            val h = LocalTime.now().hour
+            val nowH = if (day == LocalDate.now() && h >= 6) h - 1 else 7
             scroll.animateScrollTo((timelineTop + nowH * hourPx).roundToInt())
         }
     }

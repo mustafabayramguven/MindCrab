@@ -58,7 +58,7 @@ fun StatsScreen(vm: MainViewModel, padding: PaddingValues) {
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val diff = s.doneWeek.toInt() - s.donePrevWeek.toInt()
-            Stat("Bu hafta", "${s.doneWeek}", if (diff >= 0) "geçen haftadan +$diff" else "geçen haftadan $diff", Modifier.weight(1f))
+            Stat("7 günde", "${s.doneWeek}", if (diff >= 0) "önceki 7 günden +$diff" else "önceki 7 günden $diff", Modifier.weight(1f))
             Stat("Tamamlama", "%${s.rate}", "son 7 gün", Modifier.weight(1f))
             Stat("Zincir", "${c?.streak ?: 0u}", "en iyi ${c?.best ?: 0u}", Modifier.weight(1f))
         }
@@ -84,7 +84,7 @@ fun StatsScreen(vm: MainViewModel, padding: PaddingValues) {
         }
 
         Panel("Alışkanlıklar") {
-            Text("Bu hafta alışkanlık hedeflerinin %${s.habitRate} tuttu.", style = MaterialTheme.typography.bodyMedium)
+            Text("Son 7 günde alışkanlık hedeflerinin %${s.habitRate} tuttu.", style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(6.dp))
             LinearProgressIndicator(
                 progress = { s.habitRate.toFloat() / 100f },

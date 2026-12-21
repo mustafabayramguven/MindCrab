@@ -91,6 +91,7 @@ end
 step server
 sleep 8   # flush runs 3 s after a change
 grep -rn "Su faturası\|Bulgular\|ders calis" "$VAULT" || true
+check "app tick reached the server" "grep -q -- '- \[x\] 18:00 - 19:30 Spor salonu' '$VAULT/Journal/$(date +%F).md'"
 check "widget tick reached the server" "grep -q -- '- \[x\] Su faturası' '$VAULT/Journal/$(date +%F).md'"
 check "big task subtask tick reached the server" "grep -q -- '- \[x\] Bulgular' '$VAULT/Projects/Tez.md'"
 check "quick add reached the server" "grep -rq 'ders calis' '$VAULT/Journal'"

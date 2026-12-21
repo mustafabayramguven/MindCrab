@@ -7,6 +7,12 @@ import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.Dispatchers
+import app.daycrab.Core
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.OutOfQuotaPolicy
 import androidx.work.PeriodicWorkRequestBuilder
@@ -51,8 +57,23 @@ object SyncScheduler {
             .enqueueUniqueWork(SYNC_NOW_WORK, ExistingWorkPolicy.KEEP, builder.build())
     }
 
-    /** Sends queued changes a few seconds after the last tap, once online. */
+    private var quickFlush: Job? = null
+
+    /**
+     * Sends queued changes a few seconds after the last tap. While the app's process lives,
+     * a coroutine sends them right away (WorkManager can hold delayed work for minutes);
+     * the WorkManager request stays as the fallback for when the process dies or is offline.
+     */
     fun flushSoon(context: Context) {
+        val app = context.applicationContext
+        quickFlush?.cancel()
+        quickFlush = Core.work.launch {
+            delay(3_000)
+            val sent = withContext(Dispatchers.IO) {
+                runCatching { Core.get(app).flushPending() }.getOrNull()
+            }
+            if (sent != null && sent > 0u) Core.notifyChanged()
+        }
         val request = OneTimeWorkRequestBuilder<FlushWorker>()
             .setConstraints(online())
             .setInitialDelay(3, TimeUnit.SECONDS)
