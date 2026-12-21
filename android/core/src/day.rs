@@ -378,6 +378,7 @@ impl MindCrab {
                 path: task.path.clone(),
                 line: line as u32,
                 raw,
+                today: Some(today.clone()),
             });
             self.store.save_state(&st)?;
         }

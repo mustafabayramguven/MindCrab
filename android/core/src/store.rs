@@ -31,6 +31,11 @@ pub enum Pending {
         path: String,
         line: u32,
         raw: String,
+        /// The phone's day when the tap happened, so a tap queued before midnight (or
+        /// sent after it) is stamped with that day, not the server's. Missing in queues
+        /// saved by older versions.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        today: Option<String>,
     },
     Create {
         path: String,

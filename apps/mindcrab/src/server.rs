@@ -1180,6 +1180,8 @@ struct EditTaskReq {
     /// 3 🔺, 2 ⏫, 1 🔼, 0 none, -1 🔽, -2 ⏬.
     priority: Option<i32>,
     done: Option<bool>,
+    /// The client's own day (`YYYY-MM-DD`) for a `✅` stamp; the server's day if absent.
+    today: Option<String>,
 }
 
 async fn edit_task(State(st): St, Json(r): Json<EditTaskReq>) -> ApiResult<Json<Value>> {
@@ -1193,7 +1195,15 @@ async fn edit_task(State(st): St, Json(r): Json<EditTaskReq>) -> ApiResult<Json<
             done: r.done,
         };
         Ok(Json(
-            serde_json::to_value(app.edit_task(&r.path, r.line, &r.raw, &e, "web")?).unwrap(),
+            serde_json::to_value(app.edit_task_on(
+                &r.path,
+                r.line,
+                &r.raw,
+                &e,
+                r.today.as_deref(),
+                "web",
+            )?)
+            .unwrap(),
         ))
     })
     .await
@@ -1218,10 +1228,26 @@ async fn delete_task(State(st): St, Json(r): Json<DeleteTaskReq>) -> ApiResult<J
     .await
 }
 
-async fn toggle_task(State(st): St, Json(r): Json<LineReq>) -> ApiResult<Json<Value>> {
+#[derive(Deserialize)]
+struct ToggleReq {
+    path: String,
+    line: usize,
+    raw: String,
+    /// The client's own day (`YYYY-MM-DD`) for the `✅` stamp; the server's day if absent.
+    today: Option<String>,
+}
+
+async fn toggle_task(State(st): St, Json(r): Json<ToggleReq>) -> ApiResult<Json<Value>> {
     run(&st, move |app| {
         Ok(Json(
-            serde_json::to_value(app.toggle_task(&r.path, r.line, &r.raw, "web")?).unwrap(),
+            serde_json::to_value(app.toggle_task_on(
+                &r.path,
+                r.line,
+                &r.raw,
+                r.today.as_deref(),
+                "web",
+            )?)
+            .unwrap(),
         ))
     })
     .await
@@ -1385,5 +1411,21 @@ mod tests {
         assert_eq!(gen_route("/tree"), Some("tree"));
         assert_eq!(gen_route("/api/graph"), Some("graph"));
         assert_eq!(gen_route("/note"), None);
+    }
+    #[test]
+    fn task_bodies_take_an_optional_day() {
+        let old: ToggleReq =
+            serde_json::from_str(r#"{"path":"a.md","line":3,"raw":"- [ ] x"}"#).unwrap();
+        assert!(old.today.is_none());
+        let new: ToggleReq = serde_json::from_str(
+            r#"{"path":"a.md","line":3,"raw":"- [ ] x","today":"2026-12-21"}"#,
+        )
+        .unwrap();
+        assert_eq!(new.today.as_deref(), Some("2026-12-21"));
+        let e: EditTaskReq = serde_json::from_str(
+            r#"{"path":"a.md","line":3,"raw":"- [ ] x","done":true,"today":"2026-12-21"}"#,
+        )
+        .unwrap();
+        assert_eq!(e.today.as_deref(), Some("2026-12-21"));
     }
 }

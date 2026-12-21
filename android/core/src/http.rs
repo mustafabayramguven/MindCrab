@@ -174,12 +174,17 @@ impl Client {
         Self::read_json(&mut r)
     }
 
-    pub fn toggle_task(&self, path: &str, line: u32, raw: &str) -> Result<(), CoreError> {
-        self.post_json(
-            "/tasks/toggle",
-            &serde_json::json!({"path": path, "line": line, "raw": raw}),
-        )
-        .map(|_| ())
+    /// Ticks or unticks a task. `today` is the phone's day for the `✅` stamp; servers
+    /// that predate it ignore the field and use their own day.
+    pub fn toggle_task(
+        &self,
+        path: &str,
+        line: u32,
+        raw: &str,
+        today: Option<&str>,
+    ) -> Result<(), CoreError> {
+        self.post_json("/tasks/toggle", &toggle_body(path, line, raw, today))
+            .map(|_| ())
     }
 
     /// A task call (`/tasks`, `/tasks/edit`, `/tasks/delete`) with a ready JSON body.
@@ -195,4 +200,13 @@ impl Client {
         )?;
         Ok(v["path"].as_str().unwrap_or(path).to_string())
     }
+}
+
+/// The `/tasks/toggle` body; `today` only when known.
+pub(crate) fn toggle_body(path: &str, line: u32, raw: &str, today: Option<&str>) -> Value {
+    let mut b = serde_json::json!({"path": path, "line": line, "raw": raw});
+    if let Some(d) = today {
+        b["today"] = serde_json::json!(d);
+    }
+    b
 }

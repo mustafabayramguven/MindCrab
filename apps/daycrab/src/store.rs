@@ -109,6 +109,18 @@ fn not_found(p: &str) -> AppError {
     AppError::NotFound(format!("note not found: {p}"))
 }
 
+/// The day to stamp on a task: the client's own `YYYY-MM-DD` when it sends one, else
+/// the server's local day (`TZ` decides it, e.g. `TZ=Europe/Istanbul` in compose).
+fn client_day(today: Option<&str>) -> AResult<String> {
+    match today.map(str::trim).filter(|d| !d.is_empty()) {
+        Some(d) => {
+            check_date(Some(d), "today", false)?;
+            Ok(d.to_string())
+        }
+        None => Ok(chrono::Local::now().format("%Y-%m-%d").to_string()),
+    }
+}
+
 fn check_date(d: Option<&str>, what: &str, empty_ok: bool) -> AResult<()> {
     match d {
         None => Ok(()),
@@ -243,14 +255,15 @@ pub fn toggle_task(
     path: &str,
     line: usize,
     raw: &str,
+    today: Option<&str>,
     source: &str,
 ) -> AResult<WriteResult> {
+    let today = client_day(today)?;
     let path = Vault::clean_note(path).map_err(|e| bad_req(&e.to_string()))?;
     if !app.vault.exists(&path) {
         return Err(not_found(&path));
     }
     let content = app.vault.read(&path)?;
-    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     let new = crab_tasks::toggle(&content, line, raw, &today).ok_or_else(changed_meanwhile)?;
     app.write_note(&path, &new, Some(&crab_core::index::hash(&content)), source)
 }
@@ -295,8 +308,10 @@ pub fn edit_task(
     line: usize,
     raw: &str,
     e: &crab_tasks::Edit,
+    today: Option<&str>,
     source: &str,
 ) -> AResult<WriteResult> {
+    let today = client_day(today)?;
     check_date(e.due.as_deref(), "due", true)?;
     check_time(e.start.as_deref(), "start", true)?;
     check_time(e.end.as_deref(), "end", true)?;
@@ -311,7 +326,6 @@ pub fn edit_task(
         return Err(not_found(&path));
     }
     let content = app.vault.read(&path)?;
-    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     let new = crab_tasks::edit(&content, line, raw, e, &today).ok_or_else(changed_meanwhile)?;
     app.write_note(&path, &new, Some(&crab_core::index::hash(&content)), source)
 }
