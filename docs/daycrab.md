@@ -97,4 +97,10 @@ işaretlemede kısa bir renk parlaması ve resim geçişi kullanılır.
 - Takvimde bırakınca kısa bir geri sıçrama görülebilir, kenarda otomatik kaydırma yok.
 - Gerçek bir telefonda denenmedi: başlatıcıların widget boyutları, bildirim izni ve pil
   tasarrufunun gece yarısı yenilemesine etkisi emülatörden farklı olabilir.
-- APK geçici bir anahtarla imzalı; eski sürümü kaldırmadan yeni sürüm kurulmayabilir.
+- **İmza:** CI, APK'ları GitHub'daki dört `ANDROID_*` sırrı varsa hep aynı anahtarla
+  imzalar, o zaman yeni sürüm eskisinin üstüne kurulur. Sırları bir kere kendi
+  bilgisayarında `bash scripts/android-signing-key.sh` ile ekle (`gh` giriş yapmış
+  olmalı). Anahtar `~/.config/mindcrab/android-signing` içinde kalır, repoya girmez;
+  yedeğini al. Sır yoksa CI geçici anahtar kullanır ve android-latest notu bunu söyler:
+  o zaman eskisini kaldırmadan yenisi kurulmaz. Sabit anahtara geçerken uygulamalar
+  bir kere kaldırılıp kurulur.
