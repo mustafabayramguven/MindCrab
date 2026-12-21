@@ -1,5 +1,10 @@
-//! Instagram API with Instagram Login (graph.instagram.com): profile counts,
-//! media list and per-media insights. Needs a Business or Creator account.
+//! Instagram profile counts, media list and insights. Needs a Business or
+//! Creator account. Two ways in, with the same metrics:
+//! - Instagram Login: an `IGAA...` token, read from graph.instagram.com and
+//!   refreshed every 60 days;
+//! - Facebook Login (Meta's "Unified login", the only one newer apps get): an
+//!   `EAA...` user, page or system-user token, read from graph.facebook.com
+//!   through the Instagram account linked to a Facebook page.
 
 use super::http::{Http, float, num, with_query};
 use super::{Account, Creds, Day, Options, Platform, Slice, Snapshot, Story, Table, Token, Video};
@@ -9,6 +14,7 @@ use serde_json::Value;
 const AUTH: &str = "https://www.instagram.com/oauth/authorize";
 const CODE: &str = "https://api.instagram.com/oauth/access_token";
 const GRAPH: &str = "https://graph.instagram.com";
+const FACEBOOK: &str = "https://graph.facebook.com";
 const VERSION: &str = "v26.0";
 const SCOPES: &str = "instagram_business_basic,instagram_business_manage_insights";
 
@@ -109,18 +115,143 @@ fn kind(product: &str, media_type: &str) -> &'static str {
     }
 }
 
+/// A token made through Facebook Login (`EAA...`), read from graph.facebook.com.
+pub fn is_facebook(token: &str) -> bool {
+    token.starts_with("EAA")
+}
+
+/// Permissions a Facebook Login token needs, and what TideCrab can't read without each.
+const FACEBOOK_PERMISSIONS: [(&str, &str); 3] = [
+    ("instagram_basic", "the profile and posts"),
+    (
+        "instagram_manage_insights",
+        "any insight (views, reach, daily numbers, audience, story numbers)",
+    ),
+    (
+        "pages_show_list",
+        "which Instagram account is linked to its Facebook page (set TIDECRAB_IG_USER_ID)",
+    ),
+];
+
+/// Granted permissions of a Facebook Login token, or None when it can't be told.
+fn permissions(h: &Http, token: &str) -> Option<Vec<String>> {
+    let v = h
+        .get(
+            &format!("{FACEBOOK}/{VERSION}/me/permissions"),
+            &[("access_token", token)],
+            None,
+        )
+        .ok()?;
+    let granted = v["data"]
+        .as_array()?
+        .iter()
+        .filter(|p| p["status"] == "granted")
+        .filter_map(|p| p["permission"].as_str().map(String::from))
+        .collect();
+    Some(granted)
+}
+
+fn lacks(granted: &Option<Vec<String>>, name: &str) -> bool {
+    granted
+        .as_ref()
+        .is_some_and(|g| !g.iter().any(|p| p == name))
+}
+
+fn permission_note(name: &str) -> String {
+    let lost = FACEBOOK_PERMISSIONS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map_or("", |(_, l)| l);
+    format!("the token lacks the {name} permission, so TideCrab can't read {lost}")
+}
+
+/// The Instagram account a Facebook Login token reads: the configured id, the
+/// page's own account (page tokens), or that of the token's pages.
+fn facebook_user(
+    h: &Http,
+    token: &str,
+    configured: Option<u64>,
+    notes: &mut Vec<String>,
+) -> Result<String> {
+    if let Some(id) = configured {
+        return Ok(id.to_string());
+    }
+    let field = "instagram_business_account{id,username}";
+    if let Ok(v) = h.get(
+        &format!("{FACEBOOK}/{VERSION}/me"),
+        &[("fields", field), ("access_token", token)],
+        None,
+    ) && let Some(id) = v["instagram_business_account"]["id"].as_str()
+    {
+        return Ok(id.to_string());
+    }
+    let v = h.get(
+        &format!("{FACEBOOK}/{VERSION}/me/accounts"),
+        &[("fields", field), ("limit", "100"), ("access_token", token)],
+        None,
+    )?;
+    let found: Vec<(String, String)> = v["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| {
+            let a = &p["instagram_business_account"];
+            Some((
+                a["id"].as_str()?.to_string(),
+                a["username"].as_str().unwrap_or("").to_string(),
+            ))
+        })
+        .collect();
+    match found.as_slice() {
+        [] => bail!(
+            "no Instagram professional account is linked to this token's Facebook pages; \
+             link it to a page, or set TIDECRAB_IG_USER_ID"
+        ),
+        [(id, _)] => Ok(id.clone()),
+        [(id, name), ..] => {
+            notes.push(format!(
+                "{} Instagram accounts reachable; reading @{name} (set TIDECRAB_IG_USER_ID to pick another)",
+                found.len()
+            ));
+            Ok(id.clone())
+        }
+    }
+}
+
 pub fn fetch(h: &Http, token: &str, o: &Options) -> Result<Snapshot> {
     let max = o.max;
     let mut notes = Vec::new();
+    // Without the insights permission every insight call fails: skip them all
+    // and say why once, instead of a note per kind of number.
+    let mut insights = true;
+    let (base, node, fields) = if is_facebook(token) {
+        let granted = permissions(h, token);
+        let mut wanted = vec!["instagram_basic", "instagram_manage_insights"];
+        if o.ig_user.is_none() {
+            wanted.push("pages_show_list");
+        }
+        for name in wanted {
+            if lacks(&granted, name) {
+                notes.push(permission_note(name));
+            }
+        }
+        insights = !lacks(&granted, "instagram_manage_insights");
+        let id = facebook_user(h, token, o.ig_user, &mut notes)?;
+        (
+            FACEBOOK,
+            id,
+            "id,username,followers_count,follows_count,media_count",
+        )
+    } else {
+        (
+            GRAPH,
+            "me".to_string(),
+            "user_id,username,followers_count,follows_count,media_count",
+        )
+    };
     let me = h.get(
-        &format!("{GRAPH}/{VERSION}/me"),
-        &[
-            (
-                "fields",
-                "user_id,username,followers_count,follows_count,media_count",
-            ),
-            ("access_token", token),
-        ],
+        &format!("{base}/{VERSION}/{node}"),
+        &[("fields", fields), ("access_token", token)],
         None,
     )?;
     let username = me["username"].as_str().unwrap_or("").to_string();
@@ -138,7 +269,7 @@ pub fn fetch(h: &Http, token: &str, o: &Options) -> Result<Snapshot> {
 
     let mut media: Vec<Value> = Vec::new();
     let mut v = h.get(
-        &format!("{GRAPH}/{VERSION}/me/media"),
+        &format!("{base}/{VERSION}/{node}/media"),
         &[
             (
                 "fields",
@@ -171,7 +302,7 @@ pub fn fetch(h: &Http, token: &str, o: &Options) -> Result<Snapshot> {
             break;
         }
         v = h.get(
-            &format!("{GRAPH}/{VERSION}/me/media"),
+            &format!("{base}/{VERSION}/{node}/media"),
             &[
                 (
                     "fields",
@@ -215,10 +346,10 @@ pub fn fetch(h: &Http, token: &str, o: &Options) -> Result<Snapshot> {
             comments: num(&m["comments_count"]),
             ..Default::default()
         };
-        if let Some((full, safe)) = metrics(product, mtype) {
+        if insights && let Some((full, safe)) = metrics(product, mtype) {
             let get = |ms: &str| {
                 h.get(
-                    &format!("{GRAPH}/{VERSION}/{id}/insights"),
+                    &format!("{base}/{VERSION}/{id}/insights"),
                     &[("metric", ms), ("access_token", token)],
                     None,
                 )
@@ -254,26 +385,34 @@ pub fn fetch(h: &Http, token: &str, o: &Options) -> Result<Snapshot> {
     }
     account.total_views = any_views.then_some(views_sum);
     account.total_likes = Some(likes_sum);
-    let user_id = me["user_id"]
-        .as_str()
-        .map(String::from)
-        .or_else(|| me["user_id"].as_u64().map(|n| n.to_string()))
-        .unwrap_or_else(|| "me".into());
+    let user_id = if base == FACEBOOK {
+        node.clone()
+    } else {
+        me["user_id"]
+            .as_str()
+            .map(String::from)
+            .or_else(|| me["user_id"].as_u64().map(|n| n.to_string()))
+            .unwrap_or_else(|| "me".into())
+    };
     let mut snap = Snapshot::new(Platform::Instagram, account);
     snap.videos = videos;
     snap.notes = notes;
     let ctx = Ctx {
         h,
+        base,
         token,
         user: &user_id,
+        insights,
     };
-    if let Err(e) = ctx.recent(&mut snap) {
-        snap.notes.push(format!("account insights skipped: {e:#}"));
+    if insights {
+        if let Err(e) = ctx.recent(&mut snap) {
+            snap.notes.push(format!("account insights skipped: {e:#}"));
+        }
+        if let Err(e) = ctx.days(&mut snap) {
+            snap.notes.push(format!("daily insights skipped: {e:#}"));
+        }
+        ctx.demographics(&mut snap);
     }
-    if let Err(e) = ctx.days(&mut snap) {
-        snap.notes.push(format!("daily insights skipped: {e:#}"));
-    }
-    ctx.demographics(&mut snap);
     if let Err(e) = ctx.stories(&username, &mut snap) {
         snap.notes.push(format!("stories skipped: {e:#}"));
     }
@@ -282,8 +421,12 @@ pub fn fetch(h: &Http, token: &str, o: &Options) -> Result<Snapshot> {
 
 struct Ctx<'a> {
     h: &'a Http,
+    /// graph.instagram.com or graph.facebook.com.
+    base: &'a str,
     token: &'a str,
     user: &'a str,
+    /// The token may read insights.
+    insights: bool,
 }
 
 /// The single value of an insight entry (`values[0].value` or `total_value.value`).
@@ -318,7 +461,7 @@ impl Ctx<'_> {
         let mut query = q.to_vec();
         query.push(("access_token", self.token));
         self.h.get(
-            &format!("{GRAPH}/{VERSION}/{}/insights", self.user),
+            &format!("{}/{VERSION}/{}/insights", self.base, self.user),
             &query,
             None,
         )
@@ -503,7 +646,7 @@ impl Ctx<'_> {
     /// up now, and rows of older stories stay in the note.
     fn stories(&self, username: &str, snap: &mut Snapshot) -> Result<()> {
         let v = self.h.get(
-            &format!("{GRAPH}/{VERSION}/{}/stories", self.user),
+            &format!("{}/{VERSION}/{}/stories", self.base, self.user),
             &[
                 ("fields", "id,media_type,permalink,timestamp"),
                 ("access_token", self.token),
@@ -537,11 +680,18 @@ impl Ctx<'_> {
                 },
                 ..Default::default()
             };
+            if !self.insights {
+                snap.stories.push(st);
+                continue;
+            }
             let get = |q: &[(&str, &str)]| {
                 let mut query = q.to_vec();
                 query.push(("access_token", self.token));
-                self.h
-                    .get(&format!("{GRAPH}/{VERSION}/{id}/insights"), &query, None)
+                self.h.get(
+                    &format!("{}/{VERSION}/{id}/insights", self.base),
+                    &query,
+                    None,
+                )
             };
             match get(&[(
                 "metric",
@@ -643,6 +793,18 @@ mod tests {
             breakdown(&m),
             vec![("TR".to_string(), 7), ("DE".to_string(), 3)]
         );
+    }
+
+    #[test]
+    fn tells_token_kinds_and_permissions_apart() {
+        assert!(is_facebook("EAAGm0PX4ZCpsBAO"));
+        assert!(!is_facebook("IGAAexample"));
+        let g = Some(vec!["instagram_basic".to_string()]);
+        assert!(lacks(&g, "instagram_manage_insights"));
+        assert!(!lacks(&g, "instagram_basic"));
+        // Unknown permissions: assume granted and let the calls tell.
+        assert!(!lacks(&None, "instagram_manage_insights"));
+        assert!(permission_note("instagram_manage_insights").contains("can't read any insight"));
     }
 
     #[test]

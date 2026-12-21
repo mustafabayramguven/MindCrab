@@ -23,6 +23,19 @@ pub struct Token {
     /// The platform's id for the account when calls need it (TikTok business_id).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
+    /// Fingerprint of the .env value this token came from, to notice a new one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+/// A short, stable fingerprint of a secret (FNV-1a), never the secret itself.
+pub fn fingerprint(secret: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in secret.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{h:016x}")
 }
 
 impl Token {
@@ -35,6 +48,7 @@ impl Token {
             obtained_at: now,
             account: None,
             user: None,
+            source: None,
         }
     }
 
@@ -106,6 +120,14 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fingerprint_is_stable_and_short() {
+        assert_eq!(super::fingerprint(""), "cbf29ce484222325");
+        assert_eq!(super::fingerprint("EAAx"), super::fingerprint("EAAx"));
+        assert_ne!(super::fingerprint("EAAx"), super::fingerprint("EAAy"));
+        assert_eq!(super::fingerprint("EAAx").len(), 16);
+    }
 
     #[test]
     fn round_trips_and_is_private() {
