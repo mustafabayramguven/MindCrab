@@ -6,3 +6,5 @@ local.properties
 app/src/main/jniLibs/
 app/src/main/java/app/mindcrab/core/
 core/target/
+daycrab/src/main/jniLibs/
+daycrab/src/main/java/app/mindcrab/core/
