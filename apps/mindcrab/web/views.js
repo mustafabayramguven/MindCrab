@@ -247,7 +247,7 @@ export function createViews(h) {
       const { connections } = await api("GET", "/api/connections");
       box.innerHTML = connections.length ? connections.map((c) => `<div class="conn-item" data-id="${c.id}">
           ${I(c.read_only ? "visibility" : "smart_toy")}
-          <div class="ci"><b>${esc(c.name)}</b><span>${esc(c.folders.length ? c.folders.join(", ") : "—")} · ${c.read_only ? esc(t("conn.readOnly")) + " · " : ""}${esc(t("conn.p." + (c.profile || "manual")))} · ${esc(c.last_used ? t("settings.connUsed", { t: fmtTime(c.last_used) }) : t("settings.connNever"))} · ${esc(c.token_hint)}</span></div>
+          <div class="ci"><b>${esc(c.name)}</b><span>${esc(c.folders.length ? c.folders.join(", ") : "—")} · ${c.read_only ? esc(t("conn.readOnly")) + " · " : ""}${c.hidden ? esc(t("conn.hidden")) + " · " : ""}${esc(t("conn.p." + (c.profile || "manual")))} · ${esc(c.last_used ? t("settings.connUsed", { t: fmtTime(c.last_used) }) : t("settings.connNever"))} · ${esc(c.token_hint)}</span></div>
           <button class="icon-btn small" data-c="edit">${I("edit")}</button>
           <button class="icon-btn small" data-c="del">${I("delete")}</button></div>`).join("")
         : `<p class="body-small muted">${esc(t("settings.connNone"))}</p>`;
@@ -274,6 +274,7 @@ export function createViews(h) {
     $("#conn-name").value = c?.name || "";
     $("#conn-folders").value = c?.folders.join(", ") || "";
     $("#conn-readonly").checked = !!c?.read_only;
+    $("#conn-hidden").checked = !!c?.hidden;
     const sel = $("#conn-profile");
     sel.value = c?.profile || "manual";
     const hint = () => ($("#conn-profile-hint").textContent = t("conn.h." + sel.value));
@@ -292,6 +293,7 @@ export function createViews(h) {
         name: $("#conn-name").value,
         folders: $("#conn-folders").value.split(",").map((x) => x.trim()).filter(Boolean),
         read_only: $("#conn-readonly").checked,
+        hidden: $("#conn-hidden").checked,
         profile: $("#conn-profile").value,
       };
       try {

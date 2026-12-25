@@ -220,7 +220,7 @@ The tools of 0.x keep their names and inputs (a test pins them), so existing MCP
 ### Privacy and per-AI access
 
 - **Hide notes from all AIs**: add `ai: false` to a note's frontmatter, or list paths in **Settings → Hidden from AI** (stored as `.mcpignore` in the vault, gitignore syntax). Hidden notes never appear in search, links, tags, tasks or queries, and can't be read or changed — they look like they don't exist. A lock icon marks them in the file tree.
-- **Connections** (Settings → Connections): create one token per assistant. Each can be limited to folders (`Projects, Memory`), made read-only, and set to *facts need my approval* — then `remember` lands in **Review** instead of your notes. History shows changes as `mcp:<connection name>`. Delete a connection to revoke it instantly.
+- **Connections** (Settings → Connections): create one token per assistant. Each can be limited to folders (`Projects, Memory`), made read-only, and set to *facts need my approval* — then `remember` lands in **Review** instead of your notes. History shows changes as `mcp:<connection name>`. Delete a connection to revoke it instantly. *Sees hidden notes* is for your own app or device that files private data: it can read and write hidden notes in its folders (a folder is required), and AIs still can't see them.
 - **Memory profile** (per connection):
 
   | Profile | Saves on its own | New facts | Replace (key / supersedes) | Archive | Guesses, contradictions |

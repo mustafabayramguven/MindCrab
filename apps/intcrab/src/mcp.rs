@@ -1809,6 +1809,32 @@ mod tests {
     }
 
     #[test]
+    fn a_device_connection_files_hidden_notes_in_its_folder_only() {
+        let (_d, app, mut ai) = setup(false);
+        app.set_ai_ignore("Özel/\n").unwrap();
+        let make = |folders: &[String]| {
+            app.create_connection("saat", false, true, Profile::Manual, folders)
+        };
+        assert!(make(&[]).is_err(), "never for the whole vault");
+        let (_, token) = make(&["Ölçüm".into()]).unwrap();
+        let scope = app.idx().connection_scope(&token).unwrap().unwrap();
+        let mut device = Session::new(scope, true);
+        let note = json!({"path":"Ölçüm/2026.md","content":"---\nai: false\n---\nölçülen"});
+        for _ in 0..2 {
+            let (t, e) = call(&app, &mut device, "write_note", note.clone());
+            assert!(!e, "{t}");
+        }
+        let read = json!({"path":"Ölçüm/2026.md"});
+        let (t, e) = call(&app, &mut device, "read_note", read.clone());
+        assert!(!e && t.contains("ölçülen"), "{t}");
+        let elsewhere = json!({"path":"Özel/x.md","content":"x"});
+        assert!(call(&app, &mut device, "write_note", elsewhere).1);
+        assert!(call(&app, &mut ai, "read_note", read).1);
+        let (t, _) = call(&app, &mut ai, "search_notes", json!({"query":"ölçülen"}));
+        assert!(!t.contains("2026"), "{t}");
+    }
+
+    #[test]
     fn scoped_connection() {
         let (_d, app, _) = setup(false);
         app.write_note("Projeler/MindCrab.md", "# MindCrab", None, "web")
@@ -1816,6 +1842,7 @@ mod tests {
         let scope = Scope {
             name: "gemini".into(),
             read_only: false,
+            hidden: false,
             review: true,
             auto_capture: false,
             profile: Profile::Review,
@@ -1906,6 +1933,7 @@ mod tests {
         let scope = Scope {
             name: "g".into(),
             read_only: false,
+            hidden: false,
             review: false,
             auto_capture: false,
             profile: Profile::Manual,
@@ -2801,14 +2829,14 @@ mod tests {
     fn connection_profiles_and_old_switches() {
         let (_d, app, _) = setup(false);
         let (id, tok) = app
-            .create_connection("g", false, Profile::Smart, &[])
+            .create_connection("g", false, false, Profile::Smart, &[])
             .unwrap();
         let sc = app.idx().connection_scope(&tok).unwrap().unwrap();
         assert_eq!(
             (sc.profile, sc.auto_capture, sc.review),
             (Profile::Smart, true, false)
         );
-        app.update_connection(id, "g", false, Profile::Review, &[])
+        app.update_connection(id, "g", false, false, Profile::Review, &[])
             .unwrap();
         let sc = app.idx().connection_scope(&tok).unwrap().unwrap();
         assert_eq!((sc.profile, sc.review), (Profile::Review, true));

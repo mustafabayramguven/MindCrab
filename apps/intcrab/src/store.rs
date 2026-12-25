@@ -47,6 +47,8 @@ pub struct Connection {
     pub name: String,
     pub token_hint: String,
     pub read_only: bool,
+    /// Sees the hidden notes of its folders (see [`Scope::hidden`]).
+    pub hidden: bool,
     pub review: bool,
     /// The AI may save important facts on its own (not only when asked).
     pub auto_capture: bool,
@@ -120,6 +122,7 @@ pub fn migrate_store(conn: &rusqlite::Connection) -> Result<()> {
             review INTEGER NOT NULL,
             auto_capture INTEGER NOT NULL DEFAULT 0,
             profile TEXT,
+            hidden INTEGER NOT NULL DEFAULT 0,
             folders TEXT NOT NULL,
             created INTEGER NOT NULL,
             last_used INTEGER
@@ -147,6 +150,12 @@ pub fn migrate_store(conn: &rusqlite::Connection) -> Result<()> {
     }
     if !has_col("connections", "profile")? {
         conn.execute("ALTER TABLE connections ADD COLUMN profile TEXT", [])?;
+    }
+    if !has_col("connections", "hidden")? {
+        conn.execute(
+            "ALTER TABLE connections ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
     }
     Ok(())
 }
@@ -224,6 +233,7 @@ pub trait StoreExt {
         name: &str,
         token: &str,
         read_only: bool,
+        hidden: bool,
         profile: Profile,
         folders: &[String],
     ) -> Result<i64>;
@@ -232,6 +242,7 @@ pub trait StoreExt {
         id: i64,
         name: &str,
         read_only: bool,
+        hidden: bool,
         profile: Profile,
         folders: &[String],
     ) -> Result<bool>;
@@ -284,6 +295,7 @@ fn row_conn(r: &rusqlite::Row) -> rusqlite::Result<Connection> {
         name: r.get(1)?,
         token_hint: r.get(2)?,
         read_only: r.get(3)?,
+        hidden: r.get(11)?,
         review: profile == Profile::Review,
         auto_capture: profile.captures(),
         profile,
@@ -462,14 +474,15 @@ impl StoreExt for Index {
         name: &str,
         token: &str,
         read_only: bool,
+        hidden: bool,
         profile: Profile,
         folders: &[String],
     ) -> Result<i64> {
         let hint = format!("…{}", &token[token.len().saturating_sub(4)..]);
         // The two switches are kept in step for older versions after a downgrade.
         self.conn.execute(
-            "INSERT INTO connections(name,token_hash,token_hint,read_only,review,folders,created,auto_capture,profile) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-            params![name, token_hash(token), hint, read_only, profile == Profile::Review, serde_json::to_string(folders)?, now_ms(), profile.captures(), profile.as_str()],
+            "INSERT INTO connections(name,token_hash,token_hint,read_only,review,folders,created,auto_capture,profile,hidden) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+            params![name, token_hash(token), hint, read_only, profile == Profile::Review, serde_json::to_string(folders)?, now_ms(), profile.captures(), profile.as_str(), hidden],
         )?;
         Ok(self.conn.last_insert_rowid())
     }
@@ -479,12 +492,13 @@ impl StoreExt for Index {
         id: i64,
         name: &str,
         read_only: bool,
+        hidden: bool,
         profile: Profile,
         folders: &[String],
     ) -> Result<bool> {
         Ok(self.conn.execute(
-            "UPDATE connections SET name=?2, read_only=?3, review=?4, folders=?5, auto_capture=?6, profile=?7 WHERE id=?1",
-            params![id, name, read_only, profile == Profile::Review, serde_json::to_string(folders)?, profile.captures(), profile.as_str()],
+            "UPDATE connections SET name=?2, read_only=?3, review=?4, folders=?5, auto_capture=?6, profile=?7, hidden=?8 WHERE id=?1",
+            params![id, name, read_only, profile == Profile::Review, serde_json::to_string(folders)?, profile.captures(), profile.as_str(), hidden],
         )? > 0)
     }
 
@@ -497,7 +511,7 @@ impl StoreExt for Index {
 
     fn connections(&self) -> Result<Vec<Connection>> {
         let mut st = self.conn.prepare(
-            "SELECT id,name,token_hint,read_only,review,token_hash,folders,created,last_used,auto_capture,profile FROM connections ORDER BY id",
+            "SELECT id,name,token_hint,read_only,review,token_hash,folders,created,last_used,auto_capture,profile,hidden FROM connections ORDER BY id",
         )?;
         Ok(st.query_map([], row_conn)?.collect::<Result<_, _>>()?)
     }
@@ -508,7 +522,7 @@ impl StoreExt for Index {
         let c = self
             .conn
             .query_row(
-                "SELECT id,name,token_hint,read_only,review,token_hash,folders,created,last_used,auto_capture,profile FROM connections WHERE token_hash=?1",
+                "SELECT id,name,token_hint,read_only,review,token_hash,folders,created,last_used,auto_capture,profile,hidden FROM connections WHERE token_hash=?1",
                 [token_hash(token)],
                 row_conn,
             )
@@ -529,6 +543,7 @@ impl StoreExt for Index {
             Scope {
                 name: c.name,
                 read_only: c.read_only,
+                hidden: c.hidden,
                 review: c.review,
                 auto_capture: c.auto_capture,
                 profile: c.profile,
@@ -601,6 +616,7 @@ mod tests {
                 "gemini",
                 "mc_secret_token_1234",
                 true,
+                false,
                 Profile::Review,
                 &["Projeler".into()],
             )
@@ -660,7 +676,7 @@ mod tests {
         )
         .unwrap();
         let id = i
-            .add_connection("c", "mcc_token_abcd", false, Profile::Manual, &[])
+            .add_connection("c", "mcc_token_abcd", false, false, Profile::Manual, &[])
             .unwrap();
         let last = |i: &Index| i.connections().unwrap()[0].last_used;
         assert!(last(&i).is_none());
