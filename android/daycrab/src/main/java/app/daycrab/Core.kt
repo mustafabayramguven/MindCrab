@@ -5,6 +5,7 @@ import android.util.Log
 import app.mindcrab.core.MindCrab
 import app.mindcrab.core.TaskItem
 import app.mindcrab.core.TaskRef
+import app.mindcrab.shared.KeystoreBox
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -26,6 +27,7 @@ object Core {
         instance ?: synchronized(this) {
             instance ?: MindCrab(context.applicationContext.filesDir.resolve("daycrab").absolutePath)
                 .also {
+                    it.setTokenBox(KeystoreBox)
                     it.setSendNow(false)
                     instance = it
                 }

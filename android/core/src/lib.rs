@@ -584,6 +584,11 @@ impl MindCrab {
         }))
     }
 
+    /// Keeps the server token encrypted on disk. Call it right after the constructor.
+    pub fn set_token_box(&self, token_box: Arc<dyn store::TokenBox>) {
+        self.store.set_token_box(token_box);
+    }
+
     /// With `false`, adding, editing and deleting tasks never wait on the network: the
     /// app sends the queue in the background with `flush_pending`. Default `true`.
     pub fn set_send_now(&self, on: bool) {

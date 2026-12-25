@@ -603,11 +603,12 @@ export function htmlFrame(html, height) {
   f.setAttribute("sandbox", "allow-scripts allow-popups allow-popups-to-escape-sandbox allow-forms allow-modals");
   f.setAttribute("referrerpolicy", "no-referrer");
   f.loading = "lazy";
-  f.src = "/frame.html";
   if (height) { f.style.height = height + "px"; f.dataset.fixed = "1"; }
   track(f);
-  // Once: a later load is another page (a link in the HTML was followed), not our host page.
-  f.addEventListener("load", () => f.contentWindow?.postMessage({ type: "mc-html", html }, "*"), { once: true });
+  // Handed over as the frame's name: a sandboxed page has no origin to address a message to,
+  // and only the host page this frame starts with gets to read (and clear) it.
+  f.name = encodeURIComponent(html);
+  f.src = "/frame.html";
   wrap.append(f);
   return wrap;
 }
