@@ -392,8 +392,32 @@ pub struct Status {
 
 // ------------------------------------------------------------------ service
 
+/// A lock whose data stays usable after a thread panicked while holding it.
+fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn random() -> Result<String> {
+    let mut buf = [0u8; 32];
+    getrandom::fill(&mut buf).map_err(|e| anyhow!("random: {e}"))?;
+    Ok(hex::encode(buf))
+}
+
+/// Where to send the browser to connect an account.
+pub struct Connect {
+    pub url: String,
+    /// For a cookie: only the browser that has it can finish this login.
+    pub nonce: String,
+}
+
+/// A login that came back with a `state` and browser cookie we handed out.
+pub struct Returned(Pending);
+
 struct Pending {
     state: String,
+    nonce: String,
+    /// PKCE secret, where the platform's web login takes one (YouTube).
+    verifier: String,
     platform: Platform,
     redirect: String,
     at: Instant,
@@ -486,9 +510,12 @@ impl Social {
 
     fn sleep(&self, d: Duration) {
         let (lock, cv) = &self.wake;
-        let mut woke = lock.lock().unwrap();
+        let mut woke = locked(lock);
         if !*woke {
-            woke = cv.wait_timeout(woke, d).unwrap().0;
+            woke = cv
+                .wait_timeout(woke, d)
+                .unwrap_or_else(|p| p.into_inner())
+                .0;
         }
         *woke = false;
     }
@@ -496,7 +523,7 @@ impl Social {
     /// Asks the worker for a run now.
     pub fn trigger(&self) {
         let (lock, cv) = &self.wake;
-        *lock.lock().unwrap() = true;
+        *locked(lock) = true;
         cv.notify_all();
     }
 
@@ -505,7 +532,7 @@ impl Social {
     }
 
     pub fn status_json(&self) -> serde_json::Value {
-        let st = self.status.lock().unwrap();
+        let st = locked(&self.status);
         let mut out = serde_json::Map::new();
         for p in Platform::ALL {
             let tok = self.tokens.get(p);
@@ -530,7 +557,7 @@ impl Social {
 
     /// Fetches every connected platform and writes the notes.
     pub fn run_all(&self) {
-        let _g = self.running.lock().unwrap();
+        let _g = locked(&self.running);
         let mut snaps = Vec::new();
         // Business before the public TikTok API: when it works it gives
         // everything the public one does, and more; when it fails, the public
@@ -551,7 +578,7 @@ impl Social {
             }
             let started = now_stamp();
             let res = self.fetch(p);
-            let mut st = self.status.lock().unwrap();
+            let mut st = locked(&self.status);
             let s = st.entry(p).or_default();
             s.last_run = Some(started.clone());
             match res {
@@ -578,7 +605,7 @@ impl Social {
         }
         if let Err(e) = sheet::write(self.sink.as_ref(), &self.cfg.dir, &snaps) {
             tracing::warn!(" writing notes failed: {e:#}");
-            let mut st = self.status.lock().unwrap();
+            let mut st = locked(&self.status);
             for s in &snaps {
                 st.entry(s.platform).or_default().error = Some(format!("notes not written: {e:#}"));
             }
@@ -655,14 +682,16 @@ impl Social {
         if t.source.is_none() {
             t.source = tok.source.clone();
         }
-        self.tokens.put(p, t.clone())?;
-        Ok(t)
+        // Disconnected or connected anew meanwhile: don't bring the old account back.
+        self.tokens
+            .swap(p, &tok.access, t)?
+            .ok_or_else(|| anyhow!("{} was disconnected", p.name()))
     }
 
     // -------------------------------------------------------------- OAuth
 
     /// The provider's consent URL for `p`; `base` is this server's public URL.
-    pub fn authorize_url(&self, p: Platform, base: &str) -> Result<String> {
+    pub fn authorize_url(&self, p: Platform, base: &str) -> Result<Connect> {
         let creds = self.cfg.creds(p).ok_or_else(|| {
             anyhow!(
                 "{} app credentials are not set (see docs/tidecrab.md)",
@@ -671,13 +700,15 @@ impl Social {
         })?;
         let base = self.cfg.public_url.as_deref().unwrap_or(base);
         let redirect = format!("{}/callback/{}", base.trim_end_matches('/'), p.key());
-        let mut buf = [0u8; 18];
-        getrandom::fill(&mut buf).map_err(|e| anyhow!("random: {e}"))?;
-        let state = hex::encode(buf);
+        let (state, nonce, verifier) = (random()?, random()?, random()?);
         let url = match p {
-            Platform::YouTube => {
-                youtube::authorize_url(creds, &redirect, &state, self.cfg.youtube_revenue)
-            }
+            Platform::YouTube => youtube::authorize_url(
+                creds,
+                &redirect,
+                &state,
+                &verifier,
+                self.cfg.youtube_revenue,
+            ),
             Platform::Instagram => instagram::authorize_url(creds, &redirect, &state),
             Platform::TikTok => tiktok::authorize_url(creds, &redirect, &state),
             Platform::TikTokBusiness => tiktok_business::authorize_url(
@@ -686,43 +717,57 @@ impl Social {
                 &state,
             )?,
         };
-        let mut pend = self.pending.lock().unwrap();
+        let mut pend = locked(&self.pending);
         pend.retain(|x| x.at.elapsed() < STATE_TTL);
         if pend.len() >= 20 {
             pend.remove(0);
         }
         pend.push(Pending {
             state,
+            nonce: nonce.clone(),
+            verifier,
             platform: p,
             redirect,
             at: Instant::now(),
         });
-        Ok(url)
+        Ok(Connect { url, nonce })
     }
 
-    /// Finishes an OAuth round trip: checks `state`, trades `code` for tokens and saves them.
-    pub fn finish(&self, p: Platform, state: &str, code: &str) -> Result<String> {
-        let pending = {
-            let mut pend = self.pending.lock().unwrap();
-            pend.retain(|x| x.at.elapsed() < STATE_TTL);
-            let i = pend
-                .iter()
-                .position(|x| {
-                    x.platform == p
-                        && bool::from(subtle::ConstantTimeEq::ct_eq(
-                            x.state.as_bytes(),
-                            state.as_bytes(),
-                        ))
-                })
-                .ok_or_else(|| anyhow!("unknown or expired login; start again from TideCrab"))?;
-            pend.remove(i)
+    /// Checks that a callback belongs to a login this browser started (`nonce` is its
+    /// cookie). Each works once.
+    pub fn returned(&self, p: Platform, state: &str, nonce: &str) -> Result<Returned> {
+        let same = |a: &str, b: &str| {
+            bool::from(subtle::ConstantTimeEq::ct_eq(a.as_bytes(), b.as_bytes()))
         };
+        let mut pend = locked(&self.pending);
+        pend.retain(|x| x.at.elapsed() < STATE_TTL);
+        let i = pend
+            .iter()
+            .position(|x| x.platform == p && same(&x.state, state) && same(&x.nonce, nonce))
+            .ok_or_else(|| {
+                anyhow!(
+                    "unknown or expired login; start again from TideCrab, in this browser and at {}",
+                    self.cfg.public_url.as_deref().unwrap_or("this address")
+                )
+            })?;
+        Ok(Returned(pend.remove(i)))
+    }
+
+    /// Finishes an OAuth round trip: trades `code` for tokens and saves them.
+    pub fn finish(&self, Returned(pending): Returned, code: &str) -> Result<String> {
+        let p = pending.platform;
         let creds = self
             .cfg
             .creds(p)
             .ok_or_else(|| anyhow!("{} app credentials are not set", p.name()))?;
         let tok = match p {
-            Platform::YouTube => youtube::exchange(&self.http, creds, code, &pending.redirect)?,
+            Platform::YouTube => youtube::exchange(
+                &self.http,
+                creds,
+                code,
+                &pending.redirect,
+                &pending.verifier,
+            )?,
             Platform::Instagram => instagram::exchange(&self.http, creds, code, &pending.redirect)?,
             Platform::TikTok => tiktok::exchange(&self.http, creds, code, &pending.redirect)?,
             Platform::TikTokBusiness => {
@@ -731,14 +776,14 @@ impl Social {
         };
         let name = tok.account.clone().unwrap_or_else(|| p.name().into());
         self.tokens.put(p, tok)?;
-        self.status.lock().unwrap().remove(&p);
+        locked(&self.status).remove(&p);
         self.trigger();
         Ok(name)
     }
 
     pub fn disconnect(&self, p: Platform) -> Result<()> {
         self.tokens.remove(p)?;
-        self.status.lock().unwrap().remove(&p);
+        locked(&self.status).remove(&p);
         Ok(())
     }
 }
@@ -761,9 +806,61 @@ pub fn clean_title(s: &str) -> String {
     }
 }
 
+/// Text from a platform (an account or city name) as one short line for a table cell.
+pub fn one_line(s: &str) -> String {
+    let t = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let t = t.replace("[[", "[ [").replace("]]", "] ]");
+    if t.chars().count() > 90 {
+        t.chars().take(89).collect::<String>() + "…"
+    } else {
+        t
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Nowhere;
+    impl Sink for Nowhere {
+        fn read(&self, _: &str) -> Result<Option<(String, String)>> {
+            Ok(None)
+        }
+        fn write(&self, _: &str, _: &str, _: Option<&str>) -> Result<sink::Written> {
+            Ok(sink::Written::Ok)
+        }
+        fn describe(&self) -> String {
+            "nowhere".into()
+        }
+    }
+
+    #[test]
+    fn a_login_only_finishes_in_the_browser_that_started_it() {
+        let d = tempfile::tempdir().unwrap();
+        let mut cfg = Config::from_env();
+        cfg.youtube = Some(Creds {
+            id: "id".into(),
+            secret: "s".into(),
+        });
+        let s = Social::new(Arc::new(Nowhere), d.path(), cfg).unwrap();
+        let c = s
+            .authorize_url(Platform::YouTube, "https://n.example")
+            .unwrap();
+        let state = c.url.split("&state=").nth(1).unwrap();
+        let state = state.split('&').next().unwrap();
+        assert!(!c.url.contains(&c.nonce));
+        assert!(s.returned(Platform::YouTube, state, "").is_err());
+        assert!(s.returned(Platform::YouTube, state, "other").is_err());
+        assert!(s.returned(Platform::TikTok, state, &c.nonce).is_err());
+        assert!(s.returned(Platform::YouTube, state, &c.nonce).is_ok());
+        assert!(s.returned(Platform::YouTube, state, &c.nonce).is_err());
+    }
+
+    #[test]
+    fn platform_names_stay_one_line() {
+        assert_eq!(one_line(" @me \n [[x]] "), "@me [ [x] ]");
+        assert_eq!(one_line(&"a".repeat(200)).chars().count(), 90);
+    }
 
     #[test]
     fn titles_are_cleaned() {

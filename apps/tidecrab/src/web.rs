@@ -2,23 +2,30 @@
 
 use crate::{Platform, Social};
 use axum::extract::{Form, Path, Query, Request, State as AxState};
-use axum::http::{Extensions, HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{Extensions, HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use crab_http::{Limiter, bearer, client_key, eq, too_many};
+use crab_http::sessions::SESSION_SECS;
+use crab_http::{
+    Limiter, Sessions, bearer, client_key, cross_site, cross_site_denied, eq, secure_cookie,
+    too_many,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
 const COOKIE: &str = "tidecrab_session";
+/// Ties a platform login to the browser that started it.
+const OAUTH_COOKIE: &str = "tidecrab_oauth";
 
 pub struct State {
     /// Login token for this page and its API.
     pub token: String,
     pub cookie_secure: bool,
     pub limiter: Limiter,
+    pub sessions: Sessions,
     /// `None` when no platform is set up yet.
     pub social: Option<Arc<Social>>,
     /// Why notes can't be written yet (no MindCrab key or folder set).
@@ -41,10 +48,52 @@ pub fn router(st: Arc<State>) -> Router {
         .route("/callback/{platform}", get(callback))
         .route("/health", get(|| async { "ok" }))
         .route("/api/health", get(|| async { "ok" }));
-    private.merge(public).with_state(st)
+    private
+        .merge(public)
+        .layer(middleware::map_response(security_headers))
+        .with_state(st)
 }
 
-fn cookie_token(headers: &HeaderMap) -> Option<String> {
+async fn security_headers(mut r: Response) -> Response {
+    for (name, value) in [
+        (
+            header::CONTENT_SECURITY_POLICY,
+            "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+        ),
+        (header::X_FRAME_OPTIONS, "DENY"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::REFERRER_POLICY, "no-referrer"),
+        (header::CACHE_CONTROL, "no-store"),
+    ] {
+        r.headers_mut()
+            .insert(name, HeaderValue::from_static(value));
+    }
+    r
+}
+
+fn set_cookie(r: &mut Response, cookie: &str) {
+    if let Ok(v) = HeaderValue::from_str(cookie) {
+        r.headers_mut().append(header::SET_COOKIE, v);
+    }
+}
+
+fn secure(st: &State, h: &HeaderMap) -> &'static str {
+    if secure_cookie(st.cookie_secure, h) {
+        "; Secure"
+    } else {
+        ""
+    }
+}
+
+fn session_cookie(st: &State, h: &HeaderMap) -> anyhow::Result<String> {
+    Ok(format!(
+        "{COOKIE}={}; Path=/; HttpOnly; SameSite=Strict; Max-Age={SESSION_SECS}{}",
+        st.sessions.create()?,
+        secure(st, h)
+    ))
+}
+
+fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
     headers
         .get_all(header::COOKIE)
         .iter()
@@ -52,32 +101,51 @@ fn cookie_token(headers: &HeaderMap) -> Option<String> {
         .flat_map(|v| v.split(';'))
         .find_map(|c| {
             c.trim()
-                .strip_prefix(&format!("{COOKIE}="))
+                .strip_prefix(name)?
+                .strip_prefix('=')
                 .map(str::to_string)
         })
 }
 
 async fn require_auth(AxState(st): St, req: Request, next: Next) -> Response {
-    let presented: Vec<String> = bearer(req.headers())
-        .map(str::to_string)
-        .into_iter()
-        .chain(cookie_token(req.headers()))
-        .collect();
-    let html = wants_html(req.headers()) || req.method() == axum::http::Method::GET;
-    if presented.is_empty() {
+    let header = bearer(req.headers()).map(str::to_string);
+    let cookie = cookie(req.headers(), COOKIE);
+    let html = wants_html(req.headers()) || req.method() == Method::GET;
+    if header.is_none() && cookie.is_none() {
         return denied(html);
     }
     let who = client_key(req.extensions(), req.headers());
     if let Err(wait) = st.limiter.check(&who) {
         return too_many(wait);
     }
-    if !presented.iter().any(|t| eq(t, &st.token)) {
-        for t in &presented {
+    if header.as_deref().is_some_and(|t| eq(t, &st.token)) {
+        return next.run(req).await;
+    }
+    // Browsers that logged in before sessions existed hold the token itself.
+    let old = cookie.as_deref().is_some_and(|t| eq(t, &st.token));
+    if !old && !cookie.as_deref().is_some_and(|t| st.sessions.valid(t)) {
+        for t in header.iter().chain(&cookie) {
             st.limiter.fail(&who, t);
         }
         return denied(html);
     }
-    next.run(req).await
+    // Starting a platform login is a GET, but not one for other sites to send people to.
+    let method = if req.uri().path().starts_with("/connect/") {
+        &Method::POST
+    } else {
+        req.method()
+    };
+    if cross_site(method, req.headers()) {
+        return cross_site_denied();
+    }
+    let swap = (old && req.uri().path() == "/")
+        .then(|| session_cookie(&st, req.headers()).ok())
+        .flatten();
+    let mut res = next.run(req).await;
+    if let Some(c) = swap {
+        set_cookie(&mut res, &c);
+    }
+    res
 }
 
 fn denied(html: bool) -> Response {
@@ -113,6 +181,9 @@ async fn login(
     headers: HeaderMap,
     Form(f): Form<LoginForm>,
 ) -> Response {
+    if cross_site(&Method::POST, &headers) {
+        return cross_site_denied();
+    }
     let who = client_key(&ext, &headers);
     if let Err(wait) = st.limiter.check(&who) {
         return too_many(wait);
@@ -122,23 +193,37 @@ async fn login(
         return page_msg(StatusCode::UNAUTHORIZED, "Anahtar yanlış.");
     }
     st.limiter.clear(&who);
-    let cookie = format!(
-        "{COOKIE}={}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000{}",
-        st.token,
-        if st.cookie_secure { "; Secure" } else { "" }
-    );
-    let mut r = Redirect::to("/").into_response();
-    if let Ok(v) = HeaderValue::from_str(&cookie) {
-        r.headers_mut().insert(header::SET_COOKIE, v);
+    match session_cookie(&st, &headers) {
+        Ok(c) => {
+            let mut r = Redirect::to("/").into_response();
+            set_cookie(&mut r, &c);
+            r
+        }
+        Err(e) => {
+            tracing::error!("saving the login session: {e:#}");
+            page_msg(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Oturum kaydedilemedi (ayrıntı sunucu günlüğünde).",
+            )
+        }
     }
-    r
 }
 
-async fn logout() -> Response {
+/// Ends the session on the server too, so a copied cookie stops working.
+async fn logout(AxState(st): St, headers: HeaderMap) -> Response {
+    if let Some(c) = cookie(&headers, COOKIE)
+        && let Err(e) = st.sessions.revoke(&c)
+    {
+        tracing::error!("ending the login session: {e:#}");
+        return page_msg(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Oturum kapatılamadı (ayrıntı sunucu günlüğünde).",
+        );
+    }
     let mut r = Redirect::to("/login").into_response();
-    r.headers_mut().insert(
-        header::SET_COOKIE,
-        HeaderValue::from_static("tidecrab_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"),
+    set_cookie(
+        &mut r,
+        "tidecrab_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0",
     );
     r
 }
@@ -179,13 +264,20 @@ fn base_url(h: &HeaderMap) -> String {
             .map(|v| v.split(',').next().unwrap_or(v).trim().to_string())
             .filter(|v| !v.is_empty())
     };
+    let valid = |h: &String| {
+        h.len() <= 255
+            && h.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-_:[]".contains(&b))
+    };
     let host = get("x-forwarded-host")
         .or_else(|| get("host"))
+        .filter(valid)
         .unwrap_or_else(|| "localhost".into());
     let local =
         host.starts_with("localhost") || host.starts_with("127.") || host.starts_with("[::1]");
-    let proto =
-        get("x-forwarded-proto").unwrap_or_else(|| if local { "http" } else { "https" }.into());
+    let proto = get("x-forwarded-proto")
+        .filter(|p| p == "http" || p == "https")
+        .unwrap_or_else(|| if local { "http" } else { "https" }.into());
     format!("{proto}://{host}")
 }
 
@@ -220,7 +312,20 @@ async fn connect(AxState(st): St, Path(p): Path<String>, headers: HeaderMap) -> 
         (Err(r), _) | (_, Err(r)) => return *r,
     };
     match s.authorize_url(p, &base_url(&headers)) {
-        Ok(url) => Redirect::to(&url).into_response(),
+        Ok(c) => {
+            let mut r = Redirect::to(&c.url).into_response();
+            // Lax: the provider sends the browser back here from its own site.
+            set_cookie(
+                &mut r,
+                &format!(
+                    "{OAUTH_COOKIE}={}; Path=/callback/{}; HttpOnly; SameSite=Lax; Max-Age=900{}",
+                    c.nonce,
+                    p.key(),
+                    secure(&st, &headers)
+                ),
+            );
+            r
+        }
         Err(e) => page_msg(StatusCode::BAD_REQUEST, &format!("{e:#}")),
     }
 }
@@ -230,8 +335,13 @@ async fn disconnect(AxState(st): St, Path(p): Path<String>, headers: HeaderMap) 
         (Ok(s), Ok(p)) => (s, p),
         (Err(r), _) | (_, Err(r)) => return *r,
     };
-    if let Err(e) = s.disconnect(p) {
-        return page_msg(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}"));
+    // Writes to disk.
+    let done = tokio::task::spawn_blocking(move || s.disconnect(p)).await;
+    if let Some(e) = match done {
+        Ok(r) => r.err().map(|e| format!("{e:#}")),
+        Err(e) => Some(e.to_string()),
+    } {
+        return page_msg(StatusCode::INTERNAL_SERVER_ERROR, &e);
     }
     if wants_html(&headers) {
         Redirect::to("/").into_response()
@@ -250,8 +360,19 @@ struct CallbackQ {
     error_description: Option<String>,
 }
 
-/// Public: the provider sends the browser back here. Only a `state` we handed out works.
-async fn callback(AxState(st): St, Path(p): Path<String>, Query(q): Query<CallbackQ>) -> Response {
+/// Public: the provider sends the browser back here. Only a `state` we handed out works,
+/// and only in the browser that started the login.
+async fn callback(
+    AxState(st): St,
+    Path(p): Path<String>,
+    Query(q): Query<CallbackQ>,
+    ext: Extensions,
+    headers: HeaderMap,
+) -> Response {
+    let who = client_key(&ext, &headers);
+    if let Err(wait) = st.limiter.check(&who) {
+        return too_many(wait);
+    }
     let Some(s) = st.social.clone() else {
         return page_msg(StatusCode::NOT_FOUND, "Sosyal istatistikler kapalı.");
     };
@@ -268,7 +389,18 @@ async fn callback(AxState(st): St, Path(p): Path<String>, Query(q): Query<Callba
     let (Some(code), Some(state)) = (q.code.or(q.auth_code), q.state) else {
         return page_msg(StatusCode::BAD_REQUEST, "Eksik yanıt (code/state yok).");
     };
-    let res = tokio::task::spawn_blocking(move || s.finish(p, &state, &code)).await;
+    let nonce = cookie(&headers, OAUTH_COOKIE).unwrap_or_default();
+    let login = match s.returned(p, &state, &nonce) {
+        Ok(l) => l,
+        Err(e) => {
+            st.limiter.fail(&who, &state);
+            return page_msg(
+                StatusCode::BAD_REQUEST,
+                &format!("{} bağlanmadı: {e:#}", p.name()),
+            );
+        }
+    };
+    let res = tokio::task::spawn_blocking(move || s.finish(login, &code)).await;
     match res {
         Ok(Ok(name)) => page_msg(
             StatusCode::OK,
@@ -391,6 +523,9 @@ mod tests {
         h.insert("x-forwarded-host", "notes.example.com".parse().unwrap());
         h.insert("x-forwarded-proto", "https".parse().unwrap());
         assert_eq!(base_url(&h), "https://notes.example.com");
+        h.insert("x-forwarded-host", "evil/x?".parse().unwrap());
+        h.insert("x-forwarded-proto", "javascript".parse().unwrap());
+        assert_eq!(base_url(&h), "http://localhost");
         assert_eq!(esc("<a\"&>"), "&lt;a&quot;&amp;&gt;");
     }
 }

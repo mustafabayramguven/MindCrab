@@ -68,7 +68,7 @@ enum Cmd {
 
 #[derive(Deserialize)]
 struct TasksQ {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crab_http::flag")]
     done: bool,
     due_before: Option<String>,
     q: Option<String>,
@@ -361,7 +361,7 @@ fn main() -> Result<()> {
     app.full_sync()?;
     if is_new {
         tracing::warn!(
-            "generated login token (saved in {}/mindcrab_token): {web_token}",
+            "generated a login token: read it from {}/mindcrab_token",
             app.data_dir.display()
         );
     }

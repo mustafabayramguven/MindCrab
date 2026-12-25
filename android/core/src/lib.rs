@@ -305,6 +305,8 @@ impl MindCrab {
         if c.server_url.is_empty() || c.token.is_empty() {
             return Err(CoreError::NotConfigured);
         }
+        // Older versions also saved http:// addresses.
+        check_url(&c.server_url)?;
         Ok(Client::new(&c.server_url, &c.token))
     }
 
@@ -605,9 +607,10 @@ impl MindCrab {
     /// server clears the copy on the device.
     pub fn configure(&self, server_url: String, token: String) -> Result<ServerInfo, CoreError> {
         let mut url = server_url.trim().trim_end_matches('/').to_string();
-        if !url.starts_with("http://") && !url.starts_with("https://") {
+        if !url.contains("://") {
             url = format!("https://{url}");
         }
+        check_url(&url)?;
         let client = Client::new(&url, &token);
         let (version, daily) = client.session()?;
         let old = self.store.load_config();
@@ -1418,9 +1421,54 @@ fn write_line(
     client.put_note(path, &lines.join("\n"), hash)
 }
 
+/// The token goes along with every request, so only over TLS. Plain http is left for this
+/// device itself (a server in Termux, `adb reverse`), where it never reaches a network.
+fn check_url(url: &str) -> Result<(), CoreError> {
+    let lower = url.to_ascii_lowercase();
+    if lower.starts_with("https://") {
+        return Ok(());
+    }
+    let host = lower.strip_prefix("http://").map(|r| {
+        let authority = r.split(['/', '?', '#', '\\']).next().unwrap_or("");
+        match authority.rsplit_once(':') {
+            Some((h, port)) if port.bytes().all(|b| b.is_ascii_digit()) => h,
+            _ => authority,
+        }
+    });
+    if matches!(host, Some("127.0.0.1" | "localhost" | "[::1]")) {
+        return Ok(());
+    }
+    Err(CoreError::Insecure)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_token_only_travels_encrypted() {
+        for ok in [
+            "https://notes.example.org",
+            "HTTPS://x",
+            "http://127.0.0.1:3436",
+            "http://localhost",
+            "http://[::1]:80/x",
+        ] {
+            assert!(check_url(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "http://notes.example.org",
+            "http://192.168.1.5:3436",
+            "http://127.0.0.1.example.org",
+            "http://localhost@example.org",
+            "http://127.0.0.1:80@example.org",
+            "HTTP://example.org",
+            "ftp://127.0.0.1",
+            "",
+        ] {
+            assert!(check_url(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn folds_turkish() {

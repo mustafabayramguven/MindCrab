@@ -12,6 +12,9 @@ import {
   htmlFrame, artifactFrame, urlEmbed, calloutIcon, calloutKind, newTableMarkdown,
 } from "/blocks.js";
 
+// Hand-written links may hold a bare "%"; take those as they are.
+const safeDecode = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
+
 const { EditorState, EditorView, Decoration, WidgetType, StateField, StateEffect, Annotation, Prec, Compartment, keymap } = CM;
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg|avif|bmp)$/i;
@@ -325,7 +328,7 @@ function buildDecorations(state, live) {
             if (/^https:\/\/(www\.|m\.)?(youtube\.com\/(watch|shorts)|youtu\.be\/|vimeo\.com\/)/.test(href)) {
               add(from, to, Decoration.replace({ widget: new Block("embed", href, from, () => urlEmbed(href)) }));
             } else {
-              const src = /^(https?:|data:)/.test(href) ? href : hooks.fileUrl?.(decodeURIComponent(href));
+              const src = /^(https?:|data:)/.test(href) ? href : hooks.fileUrl?.(safeDecode(href));
               if (src) add(from, to, Decoration.replace({ widget: new Img(src, alt) }));
             }
           }

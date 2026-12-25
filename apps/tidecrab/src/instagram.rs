@@ -6,7 +6,7 @@
 //!   `EAA...` user, page or system-user token, read from graph.facebook.com
 //!   through the Instagram account linked to a Facebook page.
 
-use super::http::{Http, float, num, with_query};
+use super::http::{Http, float, is_id, num, with_query};
 use super::{Account, Creds, Day, Options, Platform, Slice, Snapshot, Story, Table, Token, Video};
 use anyhow::{Result, anyhow, bail};
 use serde_json::Value;
@@ -181,7 +181,9 @@ fn facebook_user(
         &format!("{FACEBOOK}/{VERSION}/me"),
         &[("fields", field), ("access_token", token)],
         None,
-    ) && let Some(id) = v["instagram_business_account"]["id"].as_str()
+    ) && let Some(id) = v["instagram_business_account"]["id"]
+        .as_str()
+        .filter(|i| is_id(i))
     {
         return Ok(id.to_string());
     }
@@ -197,7 +199,7 @@ fn facebook_user(
         .filter_map(|p| {
             let a = &p["instagram_business_account"];
             Some((
-                a["id"].as_str()?.to_string(),
+                a["id"].as_str().filter(|i| is_id(i))?.to_string(),
                 a["username"].as_str().unwrap_or("").to_string(),
             ))
         })
@@ -268,6 +270,7 @@ pub fn fetch(h: &Http, token: &str, o: &Options) -> Result<Snapshot> {
     };
 
     let mut media: Vec<Value> = Vec::new();
+    let (mut pages, mut last) = (1, String::new());
     let mut v = h.get(
         &format!("{base}/{VERSION}/{node}/media"),
         &[
@@ -298,9 +301,11 @@ pub fn fetch(h: &Http, token: &str, o: &Options) -> Result<Snapshot> {
         let Some(after) = v["paging"]["cursors"]["after"].as_str().map(String::from) else {
             break;
         };
-        if v["paging"]["next"].as_str().is_none() {
+        // 50 a page: 20 pages cover the 1000-item maximum; more means a loop.
+        if v["paging"]["next"].as_str().is_none() || after == last || pages >= 40 {
             break;
         }
+        pages += 1;
         v = h.get(
             &format!("{base}/{VERSION}/{node}/media"),
             &[
@@ -314,8 +319,11 @@ pub fn fetch(h: &Http, token: &str, o: &Options) -> Result<Snapshot> {
             ],
             None,
         )?;
+        last = after;
     }
     media.truncate(max);
+    // Ids go into request paths.
+    media.retain(|m| m["id"].as_str().is_some_and(is_id));
 
     let mut videos = Vec::with_capacity(media.len());
     let mut failed = 0;
@@ -390,6 +398,7 @@ pub fn fetch(h: &Http, token: &str, o: &Options) -> Result<Snapshot> {
     } else {
         me["user_id"]
             .as_str()
+            .filter(|i| is_id(i))
             .map(String::from)
             .or_else(|| me["user_id"].as_u64().map(|n| n.to_string()))
             .unwrap_or_else(|| "me".into())
@@ -656,7 +665,7 @@ impl Ctx<'_> {
         let mut few = 0;
         for m in v["data"].as_array().into_iter().flatten() {
             let id = m["id"].as_str().unwrap_or("");
-            if id.is_empty() {
+            if !is_id(id) {
                 continue;
             }
             let mut st = Story {

@@ -373,6 +373,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
 fun Exception.userMessage(): String = when (this) {
     is CoreException.NotConfigured -> "Önce sunucuyu bağla."
+    is CoreException.Insecure -> "Sunucu adresi https:// ile başlamalı. Ayarlardan adresi düzeltip yeniden bağlan."
     is CoreException.Unauthorized -> "Token yanlış."
     is CoreException.Network -> "Bağlantı yok. Değişiklik cihazda, sonra gönderilecek."
     is CoreException.Server -> "Sunucu hatası ($status)."

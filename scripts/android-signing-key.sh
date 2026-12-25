@@ -28,14 +28,14 @@ else
   PASS="$(openssl rand -hex 24 2>/dev/null || head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
   printf '%s' "$PASS" > "$DIR/password"
   if command -v keytool >/dev/null; then
-    keytool -genkeypair -storetype PKCS12 -keystore "$KS" -storepass "$PASS" -keypass "$PASS" \
+    keytool -genkeypair -storetype PKCS12 -keystore "$KS" -storepass:file "$DIR/password" -keypass:file "$DIR/password" \
       -alias "$ALIAS" -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=MindCrab" >/dev/null 2>&1
   else
     T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
     openssl req -x509 -newkey rsa:4096 -nodes -days 10000 -subj "/CN=MindCrab" \
       -keyout "$T/key.pem" -out "$T/cert.pem" >/dev/null 2>&1
     openssl pkcs12 -export -inkey "$T/key.pem" -in "$T/cert.pem" -name "$ALIAS" \
-      -passout "pass:$PASS" -out "$KS"
+      -passout "file:$DIR/password" -out "$KS"
   fi
   echo "Made a new key in $KS"
 fi
@@ -46,7 +46,7 @@ printf '%s' "$PASS" | gh secret set ANDROID_KEYSTORE_PASSWORD --repo "$REPO"
 printf '%s' "$PASS" | gh secret set ANDROID_KEY_PASSWORD --repo "$REPO"
 printf '%s' "$ALIAS" | gh secret set ANDROID_KEY_ALIAS --repo "$REPO"
 
-FP="$(openssl pkcs12 -in "$KS" -passin "pass:$PASS" -nokeys 2>/dev/null \
+FP="$(openssl pkcs12 -in "$KS" -passin "file:$DIR/password" -nokeys 2>/dev/null \
   | openssl x509 -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2 || true)"
 echo "Done: GitHub has the 4 signing secrets for $REPO."
 echo "Certificate SHA-256: ${FP:-unknown}"

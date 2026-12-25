@@ -4,7 +4,7 @@ use anyhow::Result;
 use crab_core::index::{Index, hash};
 use crab_core::note;
 use rusqlite::{OptionalExtension, params};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub fn migrate_vectors(conn: &rusqlite::Connection) -> Result<()> {
     conn.execute_batch(
@@ -25,9 +25,13 @@ pub trait VectorsExt {
     fn rechunk_missing(&mut self) -> Result<usize>;
     fn drop_pending_chunks(&self) -> Result<usize>;
     fn ensure_vector_space(&mut self, fingerprint: &str) -> Result<bool>;
-    fn pending_chunks(&self, limit: usize) -> Result<Vec<(String, i64, String, String)>>;
+    fn pending_chunks(
+        &self,
+        limit: usize,
+        hidden: &HashSet<String>,
+    ) -> Result<Vec<(String, i64, String, String)>>;
     fn store_vectors(&mut self, rows: &[(String, i64, String, Vec<f32>)]) -> Result<()>;
-    fn embed_stats(&self) -> Result<(i64, i64)>;
+    fn embed_stats(&self, hidden: &HashSet<String>) -> Result<(i64, i64)>;
     fn load_vectors(&self) -> Result<Vec<(String, i64, Vec<f32>)>>;
     fn chunk_text(&self, path: &str, idx: i64) -> Result<Option<String>>;
 }
@@ -99,13 +103,22 @@ impl VectorsExt for Index {
     }
 
     /// Chunks that still need a vector: (path, idx, hash, text). Chunks the API rejected
-    /// hold an empty vector, so they aren't retried until their text changes.
-    fn pending_chunks(&self, limit: usize) -> Result<Vec<(String, i64, String, String)>> {
-        let mut st = self.conn.prepare("SELECT path, idx, hash, text FROM chunks WHERE vec IS NULL ORDER BY path, idx LIMIT ?1")?;
-        Ok(st
-            .query_map([limit as i64], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-            })?
+    /// hold an empty vector, so they aren't retried until their text changes. Notes hidden
+    /// from AI are left out: their text must not reach the embeddings provider.
+    fn pending_chunks(
+        &self,
+        limit: usize,
+        hidden: &HashSet<String>,
+    ) -> Result<Vec<(String, i64, String, String)>> {
+        let mut st = self.conn.prepare(
+            "SELECT path, idx, hash, text FROM chunks WHERE vec IS NULL ORDER BY path, idx",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?;
+        Ok(rows
+            .filter(|r| r.as_ref().map_or(true, |r| !hidden.contains(&r.0)))
+            .take(limit)
             .collect::<Result<_, _>>()?)
     }
 
@@ -125,13 +138,20 @@ impl VectorsExt for Index {
         Ok(())
     }
 
-    /// (chunks done — embedded, or skipped as rejected —, all chunks)
-    fn embed_stats(&self) -> Result<(i64, i64)> {
-        Ok(self
+    /// (chunks done — embedded, or skipped as rejected —, all chunks), without `hidden` notes
+    fn embed_stats(&self, hidden: &HashSet<String>) -> Result<(i64, i64)> {
+        let mut st = self
             .conn
-            .query_row("SELECT COUNT(vec), COUNT(*) FROM chunks", [], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })?)
+            .prepare("SELECT path, COUNT(vec), COUNT(*) FROM chunks GROUP BY path")?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?)))?;
+        let mut sum = (0, 0);
+        for row in rows {
+            let (path, done, all): (String, i64, i64) = row?;
+            if !hidden.contains(&path) {
+                sum = (sum.0 + done, sum.1 + all);
+            }
+        }
+        Ok(sum)
     }
 
     fn load_vectors(&self) -> Result<Vec<(String, i64, Vec<f32>)>> {

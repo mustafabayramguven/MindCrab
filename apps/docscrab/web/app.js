@@ -1,4 +1,7 @@
-import { $, esc, api, boot, toast, icon } from "/crab-shell.js";
+import { $, esc, api, boot, toast, fail, icon } from "/crab-shell.js";
+import { hydrate, setIconRenderer } from "/blocks.js";
+
+setIconRenderer(icon);
 
 let current = null;
 
@@ -7,7 +10,7 @@ async function loadNotes() {
   $("#doc-list").innerHTML = (notes || [])
     .map(
       (n) =>
-        `<li><div class="tree-row${n.path === current ? " on" : ""}" data-path="${esc(n.path)}">${icon("description")}<span class="name">${esc(n.title || n.path)}</span></div></li>`
+        `<li><div class="tree-row${n.path === current ? " on" : ""}" data-path="${esc(n.path)}"><i data-icon="description">${icon("description")}</i><span class="name">${esc(n.title || n.path)}</span></div></li>`
     )
     .join("");
   $("#doc-list").querySelectorAll("[data-path]").forEach((el) => {
@@ -27,6 +30,7 @@ async function openDoc(path) {
   ]);
   $("#doc-title").textContent = note.title || path;
   $("#doc-body").innerHTML = html;
+  hydrate($("#doc-body"));
 
   const side = $("#doc-side");
   side.innerHTML = `
@@ -92,9 +96,15 @@ boot({
   appName: "docscrab",
   hue: 35,
   onReady: async () => {
+    $("#doc-body").addEventListener("click", (e) => {
+      const a = e.target.closest("a.wikilink");
+      if (!a) return;
+      e.preventDefault(); // "#/n/…" is an address of the full app
+      if (a.dataset.note) openDoc(a.dataset.note);
+    });
     $("#btn-share").addEventListener("click", async () => {
       if (!current) return;
-      const { share } = await api("POST", "/api/shares", { path: current });
+      const share = await api("POST", "/api/shares", { path: current });
       toast(`Paylaşım: /s/${share.token}`);
       openDoc(current);
     });

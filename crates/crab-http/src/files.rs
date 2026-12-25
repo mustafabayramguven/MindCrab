@@ -20,11 +20,11 @@ pub fn vault_file(app: &App, path: &str) -> AResult<(std::path::PathBuf, u64)> {
     let missing = || AppError::NotFound(format!("file not found: {clean}"));
     let real = app
         .vault
-        .abs(&clean)
-        .canonicalize()
+        .io_path(&clean)
+        .and_then(|p| Ok(p.canonicalize()?))
         .map_err(|_| missing())?;
     let meta = std::fs::metadata(&real).map_err(|_| missing())?;
-    if !real.starts_with(app.vault.root()) || !meta.is_file() {
+    if !meta.is_file() {
         return Err(missing());
     }
     Ok((real, meta.len()))
@@ -93,12 +93,17 @@ pub async fn file<S: Host>(
     Path(path): Path<String>,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
+    serve_file(st.core(), path, &headers).await
+}
+
+/// [`file`] for a handler that has already decided the caller may have `path`.
+pub async fn serve_file(app: &Arc<App>, path: String, headers: &HeaderMap) -> ApiResult<Response> {
     let p = path.clone();
-    let (abs, size) = run(st.core(), move |app| vault_file(app, &p)).await?;
+    let (abs, size) = run(app, move |app| vault_file(app, &p)).await?;
     let io_err = |e: std::io::Error| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
     let (source, size) = if size <= STREAM_ABOVE {
         let p = path.clone();
-        let bytes = Bytes::from(run(st.core(), move |app| app.read_file(&p)).await?);
+        let bytes = Bytes::from(run(app, move |app| app.read_file(&p)).await?);
         let n = bytes.len() as u64;
         (FileBody::Memory(bytes), n)
     } else {

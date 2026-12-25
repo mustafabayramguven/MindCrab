@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tiny adb helpers: tap a node by its text or description, wait for text, type."""
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -71,7 +72,7 @@ def type_text(text, tries):
         else:
             print(f"NOT FOUND: a focused text field. On screen: {LAST_TEXTS[:80]}")
             return 1
-        subprocess.run(["adb", "shell", "input", "text", text.replace(" ", "%s")])
+        subprocess.run(["adb", "shell", "input", "text", shlex.quote(text.replace(" ", "%s"))])
         for _ in range(5):
             time.sleep(1)
             if find(text):

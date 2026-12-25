@@ -8,10 +8,13 @@ use axum::response::{IntoResponse, Response};
 use crab_core::{AResult, App};
 use std::sync::Arc;
 
+/// Largest JSON body the ETag layer buffers; bigger responses pass through untouched.
 const ETAG_MAX: u64 = 32 << 20;
 
-/// (total_changes, data_version)
-pub type Gen = (u64, i64);
+/// Index generation: rows
+/// written through the index connection (`total_changes`), commits made by any other
+/// connection (`data_version`), and the `.mcpignore` mtime (it decides what is hidden).
+pub type Gen = (u64, i64, Option<std::time::SystemTime>);
 
 fn index_gen(app: &App) -> AResult<Gen> {
     let idx = app.idx();
@@ -20,7 +23,11 @@ fn index_gen(app: &App) -> AResult<Gen> {
         .query_row("PRAGMA data_version", [], |r| r.get(0))
         .map_err(anyhow::Error::from)?;
     let changes = idx.conn.total_changes();
-    Ok((changes, version))
+    drop(idx);
+    let ignore = std::fs::metadata(app.vault.root().join(".mcpignore"))
+        .and_then(|m| m.modified())
+        .ok();
+    Ok((changes, version, ignore))
 }
 
 fn etag_matches(inm: Option<&HeaderValue>, tag: &HeaderValue) -> bool {
@@ -41,6 +48,10 @@ fn not_modified(tag: HeaderValue) -> Response {
     r
 }
 
+/// Weak ETag over the JSON body for GET requests, answering 304 when the client already
+/// has it — the UI polls the tree and tags, which rarely change. For `gen_routes` (lists
+/// that depend on the index and `.mcpignore` alone) a 304 is answered from the index
+/// generation, without running the query.
 pub async fn etag_middleware(
     State((st, gen_routes)): State<(Arc<BaseState>, &'static [&'static str])>,
     req: Request,
@@ -52,7 +63,12 @@ pub async fn etag_middleware(
     let inm = req.headers().get(header::IF_NONE_MATCH).cloned();
     let path = req.uri().path();
     let trimmed = path.strip_prefix("/api").unwrap_or(path);
-    let route = gen_routes.iter().copied().find(|r| *r == trimmed);
+    // With a query the same path may answer differently, so no shortcut then.
+    let route = gen_routes
+        .iter()
+        .copied()
+        .find(|r| *r == trimmed && req.uri().query().is_none());
+    // Read before the handler runs: a write racing the query then only costs a miss.
     let generation = match route {
         Some(_) => run(&st.app, index_gen).await.ok(),
         None => None,
@@ -61,7 +77,7 @@ pub async fn etag_middleware(
         let known = st
             .list_tags
             .lock()
-            .unwrap()
+            .unwrap_or_else(|p| p.into_inner())
             .get(r)
             .filter(|(at, _)| at == g)
             .map(|(_, tag)| tag.clone());
@@ -93,7 +109,10 @@ pub async fn etag_middleware(
     };
     let tag = HeaderValue::from_str(&tag).expect("hex etag");
     if let (Some(r), Some(g)) = (route, generation) {
-        st.list_tags.lock().unwrap().insert(r, (g, tag.clone()));
+        st.list_tags
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(r, (g, tag.clone()));
     }
     if etag_matches(inm.as_ref(), &tag) {
         return not_modified(tag);

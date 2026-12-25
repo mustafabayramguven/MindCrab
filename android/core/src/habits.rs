@@ -226,6 +226,12 @@ fn level(def: &HabitDef, value: u32) -> f32 {
     }
 }
 
+/// The first day that is counted: a mistyped year (0001) must not mean walking through
+/// two thousand years of days on every widget update.
+pub fn history_start(today: NaiveDate) -> NaiveDate {
+    today - Duration::days(3660)
+}
+
 fn monday(d: NaiveDate) -> NaiveDate {
     d - Duration::days(d.weekday().num_days_from_monday() as i64)
 }
@@ -349,7 +355,9 @@ pub fn view_day(log: &Log, def: &HabitDef, day: NaiveDate) -> HabitDay {
 }
 
 pub fn view(log: &Log, def: &HabitDef, today: NaiveDate) -> HabitView {
-    let since = recur::date(&def.since).unwrap_or(today).min(today);
+    let since = recur::date(&def.since)
+        .unwrap_or(today)
+        .clamp(history_start(today), today);
     let value = |d: NaiveDate| day_value(def, log.events.get(&(def.id.clone(), recur::fmt(d))));
     let ok = |d: NaiveDate| success(def, value(d));
     let today_value = value(today);

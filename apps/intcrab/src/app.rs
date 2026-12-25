@@ -126,7 +126,7 @@ impl IndexHook for IntHook {
 
     fn on_remove(&self, tx: &Transaction<'_>, path: &str, private: bool) -> Result<()> {
         crate::memory::sync_note(tx, path, None, &self.memory_prefix, private)?;
-        Ok(())
+        self.collab.on_remove(tx, path, private)
     }
 
     fn on_move(&self, tx: &Transaction<'_>, from: &str, p: &Prepared) -> Result<()> {
@@ -450,7 +450,10 @@ impl App {
     }
 
     pub fn embed_status(&self) -> Value {
-        let (done, total) = self.idx().embed_stats().unwrap_or((0, 0));
+        let (done, total) = self
+            .ai_hidden_set()
+            .and_then(|h| self.idx().embed_stats(&h))
+            .unwrap_or((0, 0));
         let err = self
             .embed_error
             .lock()
@@ -560,6 +563,40 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_memory_folder_is_indexed() {
+        let d = tempfile::tempdir().unwrap();
+        let open = |dir: &str| {
+            let settings = Settings {
+                memory_dir: dir.into(),
+                ..Default::default()
+            };
+            App::open(d.path(), None, settings).unwrap()
+        };
+        let a = open("Memory");
+        a.write_note("Hafıza/T.md", "# T\n\n- kahve sever\n", None, "t")
+            .unwrap();
+        assert!(a.idx().memory_rows().unwrap().is_empty());
+        drop(a);
+        assert_eq!(open("Hafıza").idx().memory_rows().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn hidden_notes_are_never_sent_to_the_embedder() {
+        let d = tempfile::tempdir().unwrap();
+        let a = App::open(d.path(), None, Settings::default()).unwrap();
+        a.chunking.store(true, Ordering::Relaxed);
+        a.write_note("Açık.md", "bir", None, "t").unwrap();
+        a.write_note("Gizli.md", "---\nai: false\n---\niki", None, "t")
+            .unwrap();
+        a.write_note("Özel/x.md", "üç", None, "t").unwrap();
+        a.set_ai_ignore("Özel/\n").unwrap();
+        let hidden = a.ai_hidden_set().unwrap();
+        let sent = a.idx().pending_chunks(100, &hidden).unwrap();
+        assert!(!sent.is_empty() && sent.iter().all(|c| c.0 == "Açık.md"));
+        assert_eq!(a.idx().embed_stats(&hidden).unwrap().1, sent.len() as i64);
+    }
+
+    #[test]
     fn chunk_vectors_follow_their_text() {
         let (_d, a) = app();
         a.chunking.store(true, Ordering::Relaxed);
@@ -572,7 +609,7 @@ mod tests {
         i.upsert("a.md", &body, 1, 1, "t").unwrap();
         // Fake vectors: [index at embedding time].
         let rows: Vec<_> = i
-            .pending_chunks(100)
+            .pending_chunks(100, &Default::default())
             .unwrap()
             .into_iter()
             .map(|(p, n, h, _)| (p, n, h, vec![n as f32]))
@@ -594,7 +631,7 @@ mod tests {
         // A new section at the top shifts every chunk down; their vectors move along.
         let shifted = format!("## New\n\nFresh text.\n\n{body}");
         i.upsert("a.md", &shifted, 1, 2, "t").unwrap();
-        let pending = i.pending_chunks(100).unwrap();
+        let pending = i.pending_chunks(100, &Default::default()).unwrap();
         assert_eq!(pending.len(), 1, "only the new chunk needs a vector");
         assert_eq!(pending[0].1, 0);
         let vecs = i.load_vectors().unwrap();
@@ -605,26 +642,30 @@ mod tests {
         let p = &pending[0];
         i.store_vectors(&[(p.0.clone(), p.1, p.2.clone(), Vec::new())])
             .unwrap();
-        assert!(i.pending_chunks(100).unwrap().is_empty());
+        assert!(
+            i.pending_chunks(100, &Default::default())
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(i.load_vectors().unwrap().len(), 4);
-        assert_eq!(i.embed_stats().unwrap(), (5, 5));
+        assert_eq!(i.embed_stats(&Default::default()).unwrap(), (5, 5));
         let edited = shifted.replace("Fresh text.", "Fresher text.");
         i.upsert("a.md", &edited, 1, 3, "t").unwrap();
-        assert_eq!(i.pending_chunks(100).unwrap().len(), 1);
+        assert_eq!(i.pending_chunks(100, &Default::default()).unwrap().len(), 1);
 
         // Without an embedder only the waiting chunk goes; embedded ones stay.
         assert_eq!(i.drop_pending_chunks().unwrap(), 1);
-        assert_eq!(i.embed_stats().unwrap(), (4, 4));
+        assert_eq!(i.embed_stats(&Default::default()).unwrap(), (4, 4));
         // Edited while semantic search is off: chunks aren't updated…
         a.chunking.store(false, Ordering::Relaxed);
         let edited = edited.replace("Section 3 text.", "Section three.");
         i.upsert("a.md", &edited, 1, 4, "t").unwrap();
-        assert_eq!(i.embed_stats().unwrap(), (4, 4));
+        assert_eq!(i.embed_stats(&Default::default()).unwrap(), (4, 4));
         // …so turning it back on re-chunks every note, keeping what still matches.
         a.chunking.store(true, Ordering::Relaxed);
         assert_eq!(i.rechunk_missing().unwrap(), 1);
         let pending: Vec<i64> = i
-            .pending_chunks(100)
+            .pending_chunks(100, &Default::default())
             .unwrap()
             .into_iter()
             .map(|p| p.1)
@@ -717,7 +758,7 @@ mod tests {
             .unwrap();
         let rows: Vec<_> = a
             .idx()
-            .pending_chunks(100)
+            .pending_chunks(100, &Default::default())
             .unwrap()
             .into_iter()
             .map(|(p, i, h, _)| (p, i, h, vec![1.0f32, 0.0]))
@@ -726,7 +767,7 @@ mod tests {
         a.idx().store_vectors(&rows).unwrap();
         a.rename_note("Old.md", "dir/New.md", "t").unwrap();
         let n = rows.len() as i64;
-        assert_eq!(a.idx().embed_stats().unwrap(), (n, n));
+        assert_eq!(a.idx().embed_stats(&Default::default()).unwrap(), (n, n));
         assert!(
             a.idx()
                 .load_vectors()
@@ -753,7 +794,7 @@ mod tests {
             .unwrap();
         let rows: Vec<_> = a
             .idx()
-            .pending_chunks(100)
+            .pending_chunks(100, &Default::default())
             .unwrap()
             .into_iter()
             .map(|(p, i, h, _)| {

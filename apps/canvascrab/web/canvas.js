@@ -61,9 +61,12 @@ export class CanvasEditor {
 
   async load() {
     const { api } = this.h;
-    const data = await api("GET", "/api/canvas?path=" + encodeURIComponent(this.path));
+    const r = await api("GET", "/api/canvas?path=" + encodeURIComponent(this.path));
     if (this.destroyed) return; // navigated away while loading
-    this.data = normalize(data);
+    // Offline copies kept by older versions are the bare board.
+    this.data = normalize(r.content ?? r);
+    this.hash = r.content ? r.hash : undefined; // the version the next save replaces
+    this.sel = null;
     this.build();
     this.fit();
   }
@@ -299,13 +302,43 @@ export class CanvasEditor {
     this.saveTimer = setTimeout(() => this.save(), 700);
   }
 
-  async save() {
+  async save({ overwrite = false } = {}) {
     clearTimeout(this.saveTimer);
     this.saveTimer = null;
     if (this.destroyed || !this.dirty) return;
+    // One at a time: each save names the version it replaces. The running one saves again.
+    if (this.saving) return;
+    this.saving = true;
     this.dirty = false;
-    try { await this.h.api("PUT", "/api/canvas", { path: this.path, content: this.data }); }
-    catch (e) { if (!this.destroyed) this.dirty = true; this.h.fail(e); }
+    let failed = null;
+    try {
+      const r = await this.h.api("PUT", "/api/canvas", { path: this.path, content: this.data, expected_hash: overwrite ? undefined : this.hash });
+      this.hash = r.hash;
+    } catch (e) { failed = e; }
+    this.saving = false;
+    if (!failed) return this.dirty ? this.last(() => this.save()) : undefined;
+    if (failed.status === 409 && !this.destroyed) return this.conflict();
+    this.dirty = true;
+    this.h.fail(failed);
+  }
+
+  /** Runs `f` even though the editor may be closed by now (changes made during a save). */
+  last(f) {
+    const closed = this.destroyed;
+    this.destroyed = false;
+    try { return f(); } finally { this.destroyed = closed; }
+  }
+
+  async conflict() {
+    this.dirty = true;
+    const { dialogPrompt, t, fail } = this.h;
+    const yes = await dialogPrompt({ title: t("canvas.conflict"), text: t("canvas.conflictText"), ok: t("canvas.overwrite"), input: false, danger: true });
+    if (this.destroyed) return;
+    if (yes) return this.save({ overwrite: true });
+    this.dirty = false;
+    this.ac.abort();
+    this.ac = new AbortController();
+    try { await this.load(); } catch (e) { fail(e); }
   }
 
   // ---------------------------------------------------------------- editing
@@ -567,7 +600,7 @@ export class CanvasEditor {
     if (this.destroyed) return;
     const ed = this.editing;
     if (ed && ed.ta.value !== (ed.n.text || "")) { ed.n.text = ed.ta.value; this.dirty = true; }
-    if (this.dirty) this.save(); // the request body is serialized synchronously
+    if (this.dirty) this.save(); // the request body is serialized synchronously (a running save goes again)
     this.destroyed = true;
     clearTimeout(this.saveTimer);
     this.saveTimer = null;

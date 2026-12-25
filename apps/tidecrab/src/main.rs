@@ -5,7 +5,7 @@
 use anyhow::{Result, bail};
 use clap::Parser;
 use clap::builder::BoolishValueParser;
-use crab_http::{Limiter, finish_router, serve};
+use crab_http::{Limiter, Sessions, finish_router, serve};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tidecrab::sink::{self, Sink};
@@ -108,7 +108,7 @@ fn main() -> Result<()> {
     let (token, is_new) = crab_core::ensure_token(&cli.data, cli.token.clone(), "TIDECRAB_TOKEN")?;
     if is_new {
         tracing::warn!(
-            "generated login token (saved in {}/tidecrab_token): {token}",
+            "generated a login token: read it from {}/tidecrab_token",
             cli.data.display()
         );
     }
@@ -128,9 +128,10 @@ fn main() -> Result<()> {
         }
     };
     let st = Arc::new(web::State {
-        token,
         cookie_secure: cli.cookie_secure,
         limiter: Limiter::new(),
+        sessions: Sessions::new(cli.data.join("web_sessions.json"), &token),
+        token,
         social,
         target_error,
     });

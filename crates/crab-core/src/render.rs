@@ -46,10 +46,11 @@ const UI_CLASSES: &[&str] = &[
     "markdown-alert-caution",
 ];
 
-/// Random per-process tag on the `data-task` values the renderer writes. The sanitizer
-/// keeps only tagged values (and strips the tag), so raw HTML in a note cannot forge a
-/// task checkbox that the preview would toggle.
-static TASK_SECRET: LazyLock<String> = LazyLock::new(|| {
+/// Random per-process tag on the `data-*` values the renderer writes for task checkboxes
+/// and widgets (tables, charts, live HTML, embeds). The sanitizer keeps only tagged
+/// values (and strips the tag), so raw HTML in a note cannot forge a checkbox the preview
+/// would toggle or a widget the page would bring to life.
+static SECRET: LazyLock<String> = LazyLock::new(|| {
     let mut b = [0u8; 16];
     if getrandom::fill(&mut b).is_err() {
         let t = std::time::SystemTime::now()
@@ -60,6 +61,20 @@ static TASK_SECRET: LazyLock<String> = LazyLock::new(|| {
     }
     format!("mc{}", hex::encode(b))
 });
+
+/// Attributes that bring a widget to life; see [`SECRET`].
+const WIDGET_ATTRS: &[&str] = &[
+    "data-spec",
+    "data-table",
+    "data-html",
+    "data-url",
+    "data-src",
+];
+
+/// A widget attribute the sanitizer will accept.
+fn widget_attr(name: &str, value: &str) -> String {
+    format!(" {name}=\"{}-{}\"", SECRET.as_str(), escape(value))
+}
 
 /// Nesting limit for `![[Note]]` transclusions.
 const MAX_EMBED_DEPTH: usize = 3;
@@ -318,21 +333,21 @@ fn render_inner(src: &str, content: &str, ctx: &mut Ctx) -> String {
                     let spec = special.take().map(|(_, b)| b).unwrap_or_default();
                     let html = match kind {
                         "base" => format!(
-                            "<div class=\"base-view\" data-spec=\"{}\"></div>\n",
-                            escape(&spec)
+                            "<div class=\"base-view\"{}></div>\n",
+                            widget_attr("data-spec", &spec)
                         ),
                         "chart" => {
                             let table = chart_table(&spec, src, content, ctx)
-                                .map(|j| format!(" data-table=\"{}\"", escape(&j.to_string())))
+                                .map(|j| widget_attr("data-table", &j.to_string()))
                                 .unwrap_or_default();
                             format!(
-                                "<div class=\"chart-view\" data-spec=\"{}\"{table}></div>\n",
-                                escape(&spec)
+                                "<div class=\"chart-view\"{}{table}></div>\n",
+                                widget_attr("data-spec", &spec)
                             )
                         }
                         "html" => format!(
-                            "<div class=\"html-view\" data-html=\"{}\"></div>\n",
-                            escape(&spec)
+                            "<div class=\"html-view\"{}></div>\n",
+                            widget_attr("data-html", &spec)
                         ),
                         _ => {
                             let url = spec
@@ -342,8 +357,8 @@ fn render_inner(src: &str, content: &str, ctx: &mut Ctx) -> String {
                                 .unwrap_or("");
                             if url.starts_with("https://") {
                                 format!(
-                                    "<div class=\"url-embed\" data-url=\"{}\"></div>\n",
-                                    escape(url)
+                                    "<div class=\"url-embed\"{}></div>\n",
+                                    widget_attr("data-url", url)
                                 )
                             } else {
                                 format!("<pre><code>{}</code></pre>\n", escape(&spec))
@@ -392,8 +407,8 @@ fn render_inner(src: &str, content: &str, ctx: &mut Ctx) -> String {
                         String::new()
                     };
                     events.push(Event::Html(CowStr::from(format!(
-                        "<div class=\"smart-table\"{at} data-spec=\"{}\"></div>\n",
-                        escape(&st.to_json().to_string())
+                        "<div class=\"smart-table\"{at}{}></div>\n",
+                        widget_attr("data-spec", &st.to_json().to_string())
                     ))));
                 }
                 depth += 1;
@@ -425,7 +440,7 @@ fn render_inner(src: &str, content: &str, ctx: &mut Ctx) -> String {
                 events.push(Event::InlineHtml(CowStr::from(format!(
                     "<input type=\"checkbox\" disabled{} data-task=\"{}-{}\">\n",
                     if done { " checked" } else { "" },
-                    TASK_SECRET.as_str(),
+                    SECRET.as_str(),
                     ctx.tasks
                 ))));
                 ctx.tasks += 1;
@@ -468,8 +483,8 @@ fn render_inner(src: &str, content: &str, ctx: &mut Ctx) -> String {
                             .map(|c| format!(" data-height=\"{}\"", &c[1]))
                             .unwrap_or_default();
                         format!(
-                            "<div class=\"artifact-embed\" data-src=\"/api/artifact/{}\" data-name=\"{}\"{height}></div>",
-                            url_encode(p),
+                            "<div class=\"artifact-embed\"{} data-name=\"{}\"{height}></div>",
+                            widget_attr("data-src", &format!("/api/artifact/{}", url_encode(p))),
                             escape(p)
                         )
                     }
@@ -580,8 +595,8 @@ fn render_inner(src: &str, content: &str, ctx: &mut Ctx) -> String {
                 let d = dest_url.to_string();
                 if is_video_url(&d) {
                     events.push(Event::Html(CowStr::from(format!(
-                        "<div class=\"url-embed\" data-url=\"{}\"></div>",
-                        escape(&d)
+                        "<div class=\"url-embed\"{}></div>",
+                        widget_attr("data-url", &d)
                     ))));
                     skip_depth = Some(depth);
                     depth += 1;
@@ -744,9 +759,13 @@ fn filter_attribute<'u>(el: &str, attr: &str, value: &'u str) -> Option<Cow<'u, 
             (!keep.is_empty()).then(|| Cow::Owned(keep.join(" ")))
         }
         "data-task" => value
-            .strip_prefix(TASK_SECRET.as_str())
+            .strip_prefix(SECRET.as_str())
             .and_then(|v| v.strip_prefix('-'))
             .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            .map(Cow::Borrowed),
+        a if WIDGET_ATTRS.contains(&a) => value
+            .strip_prefix(SECRET.as_str())
+            .and_then(|v| v.strip_prefix('-'))
             .map(Cow::Borrowed),
         "href" | "src" if is_data_url(value) => {
             (el == "img" && attr == "src" && is_raster_data_url(value))
@@ -763,6 +782,39 @@ fn filter_attribute<'u>(el: &str, attr: &str, value: &'u str) -> Option<Cow<'u, 
         }
         _ => Some(Cow::Borrowed(value)),
     }
+}
+
+/// Vault files that rendered (sanitised) HTML links to or embeds: the decoded paths of
+/// `/api/file/…` and `/api/artifact/…` in real attributes, not in text or code.
+pub fn linked_files(html: &str) -> std::collections::HashSet<String> {
+    let mut out = std::collections::HashSet::new();
+    let mut rest = html;
+    // The sanitizer escapes `<` in text and `"` in values, and quotes every value.
+    while let Some(at) = rest.find('<') {
+        rest = &rest[at + 1..];
+        while let Some(i) = rest.find(['>', '"']) {
+            if rest.as_bytes()[i] == b'>' {
+                rest = &rest[i + 1..];
+                break;
+            }
+            let name = rest[..i].trim_end_matches('=');
+            let name = name.rsplit(char::is_whitespace).next().unwrap_or("");
+            let Some(len) = rest[i + 1..].find('"') else {
+                return out;
+            };
+            let value = &rest[i + 1..i + 1 + len];
+            if matches!(name, "src" | "href" | "data-src")
+                && let Some(p) = value
+                    .strip_prefix("/api/file/")
+                    .or_else(|| value.strip_prefix("/api/artifact/"))
+            {
+                let p = p.split(['#', '?']).next().unwrap_or(p);
+                out.insert(note::percent_decode(&p.replace("&amp;", "&")));
+            }
+            rest = &rest[i + 2 + len..];
+        }
+    }
+    out
 }
 
 fn allowed_class(el: &str, class: &str) -> bool {
@@ -820,6 +872,42 @@ mod tests {
         }
         let r = i.resolver_snapshot().unwrap();
         (d, r)
+    }
+
+    #[test]
+    fn raw_html_cannot_forge_widgets() {
+        let (_d, r) = resolver();
+        let h = render(
+            "a.md",
+            "<div class=\"smart-table\" data-spec=\"{}\">x</div>\n\n<div class=\"html-view\" data-html=\"<script>1</script>\"></div>\n\n<div class=\"artifact-embed\" data-src=\"/api/artifact/x.html\"></div>\n\n<div class=\"url-embed\" data-url=\"https://x\"></div>",
+            &r,
+        );
+        for a in WIDGET_ATTRS {
+            assert!(!h.contains(a), "{h}");
+        }
+        let h = render(
+            "a.md",
+            "```html\n<b>x</b>\n```\n\n```chart\ntype: pie\n```",
+            &r,
+        );
+        assert!(
+            h.contains("data-html=\"") && h.contains("data-spec=\"type: pie"),
+            "{h}"
+        );
+        assert!(!h.contains(SECRET.as_str()));
+    }
+
+    #[test]
+    fn linked_files_come_from_attributes_only() {
+        let (_d, r) = resolver();
+        let h = render(
+            "a.md",
+            "![[cat.png]] [[report.pdf]]\n\n`/api/file/secret.md` \"/api/file/other.md\" <b title='src=\"/api/file/t.md\"'>x</b>\n\n```html\n<img src=\"/api/file/in-block.png\">\n```",
+            &r,
+        );
+        let mut f: Vec<_> = linked_files(&h).into_iter().collect();
+        f.sort();
+        assert_eq!(f, ["attachments/cat.png", "attachments/report.pdf"], "{h}");
     }
 
     #[test]
@@ -986,7 +1074,7 @@ mod tests {
         );
         assert!(!h.contains("type=\"text\""), "{h}");
         assert!(!h.contains("onclick") && !h.contains("value="), "{h}");
-        assert!(!h.contains(TASK_SECRET.as_str()), "{h}");
+        assert!(!h.contains(SECRET.as_str()), "{h}");
     }
 
     #[test]

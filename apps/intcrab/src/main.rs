@@ -309,7 +309,7 @@ fn main() -> Result<()> {
             app.full_sync()?;
             if web_new {
                 tracing::warn!(
-                    "generated login token (saved in {}/mindcrab_token): {web_token}",
+                    "generated a login token: read it from {}/mindcrab_token or with `intcrab token`",
                     app.data_dir.display()
                 );
             }
@@ -345,7 +345,13 @@ fn stdio(app: Arc<App>, read_only: bool, profile: scope::Profile) -> Result<()> 
             continue;
         }
         let reply = match serde_json::from_str(&line) {
-            Ok(msg) => mcp::handle(&app, &mut session, msg),
+            Ok(msg) => {
+                // Nothing watches the vault here: pick up edits (a new `ai: false`!) first.
+                if let Err(e) = app.full_sync() {
+                    tracing::warn!("sync: {e:#}");
+                }
+                mcp::handle(&app, &mut session, msg)
+            }
             Err(e) => Some(
                 serde_json::json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":format!("parse error: {e}")}}),
             ),

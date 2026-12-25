@@ -6,6 +6,10 @@ const DATA = "mc-data";
 // Offline copies kept at most (the least recently written go first); attachments are big, so fewer of them.
 const DATA_MAX = 4000;
 const FILE_MAX = 200;
+// Offline copies open without a login, so they are dropped when the server (which would say
+// "401" to a revoked one) hasn't been reached for this long.
+const DATA_DAYS = 30;
+const CONTACT = "/__contact__";
 const ASSETS = [
   "/", "/app.js", "/app.css", "/icons.js", "/graph.js", "/i18n.js", "/views.js", "/canvas.js", "/icon.svg", "/manifest.webmanifest",
   "/editor.js", "/blocks.js", "/docs.js", "/calendar.js", "/vendor/cm.js",
@@ -43,8 +47,25 @@ const offline = () =>
 const network = (req) =>
   fetch(req).then((res) => {
     if (res.status === 401) caches.delete(DATA).catch(() => {});
+    else if (res.ok) contacted().catch(() => {});
     return res;
   });
+
+let noted = 0;
+async function contacted() {
+  if (Date.now() - noted < 3600e3) return;
+  noted = Date.now();
+  await (await caches.open(DATA)).put(CONTACT, new Response(String(noted)));
+}
+
+/** The offline copy of a request, unless this device has been away for too long. */
+async function kept(req) {
+  const c = await caches.open(DATA);
+  const at = Number(await (await c.match(CONTACT))?.text());
+  if (!at) await c.put(CONTACT, new Response(String(Date.now()))); // copies made before this was noted
+  else if (Date.now() - at > DATA_DAYS * 864e5) { await caches.delete(DATA); return null; }
+  return c.match(req);
+}
 
 // Answers from the offline copy are marked, so the page knows the server was not reached;
 // when the page already holds that very copy (same ETag) it gets a 304 and re-renders nothing.
@@ -67,6 +88,7 @@ async function keep(req, res) {
   await c.put(req, res);
   if (writes++ % 100) return;
   const keys = await c.keys(); // oldest written first
+  keys.splice(keys.findIndex((k) => new URL(k.url).pathname === CONTACT) >>> 0, 1);
   const files = keys.filter((k) => new URL(k.url).pathname.startsWith("/api/file/"));
   const drop = new Set([...files.slice(0, Math.max(0, files.length - FILE_MAX)), ...keys.slice(0, Math.max(0, keys.length - DATA_MAX))]);
   await Promise.all([...drop].map((k) => c.delete(k)));
@@ -107,7 +129,7 @@ function shareAllowed(req) {
   if (req.referrer) {
     try { return new URL(req.referrer).origin === location.origin; } catch { return false; }
   }
-  return true;
+  return !origin; // "null" with nothing else: a page that hides where it comes from
 }
 
 // Keep what was shared, then open the app which shows a save dialog.
@@ -153,7 +175,7 @@ self.addEventListener("fetch", (e) => {
           if (res.ok) e.waitUntil(keep(req, res.clone()).catch(() => {}));
           return res;
         })
-        .catch(() => caches.open(DATA).then((c) => c.match(req)).then((hit) => (hit ? fromCache(req, hit) : offline()))),
+        .catch(() => kept(req).then((hit) => (hit ? fromCache(req, hit) : offline()))),
     );
     return;
   }
@@ -166,7 +188,8 @@ self.addEventListener("fetch", (e) => {
       c.match(key).then((hit) =>
         hit ||
         fetch(req).then((res) => {
-          if (res.ok && req.mode !== "navigate") c.put(req, res.clone());
+          // Only the app's own files are kept, not whatever else this address serves.
+          if (res.ok && !url.search && /\.(js|css|svg|png|woff2|webmanifest)$/.test(url.pathname)) c.put(req, res.clone());
           return res;
         }),
       ),

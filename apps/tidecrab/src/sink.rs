@@ -123,7 +123,8 @@ impl MindCrab {
         let v: serde_json::Value = res
             .body_mut()
             .with_config()
-            .limit(16 << 20)
+            // A note is at most 5 MB.
+            .limit(6 << 20)
             .read_json()
             .map_err(|e| anyhow!("MindCrab answered {status} without JSON: {e}"))?;
         if status == 401 || status == 403 {

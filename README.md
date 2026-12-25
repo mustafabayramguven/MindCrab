@@ -106,7 +106,7 @@ services:
 mkdir vault && docker compose up -d
 ```
 
-Open `http://your-server:3436` and sign in with the token. If you leave `MINDCRAB_TOKEN` empty, one is generated, printed in `docker logs mindcrab` and saved to `vault/.mindcrab/mindcrab_token`.
+Open `http://your-server:3436` and sign in with the token. If you leave `MINDCRAB_TOKEN` empty, one is generated and saved to `vault/.mindcrab/mindcrab_token` (it is not written to the log); `docker compose exec mindcrab crab-app token` prints it.
 
 ### Binary
 
@@ -123,7 +123,7 @@ notes.example.com {
 }
 ```
 
-Set `MINDCRAB_COOKIE_SECURE=true` once it is served over HTTPS. claude.ai connectors need a public HTTPS URL.
+Set `MINDCRAB_COOKIE_SECURE=true` once it is served over HTTPS (a proxy that sends `X-Forwarded-Proto: https`, as Caddy does, turns it on by itself). claude.ai connectors need a public HTTPS URL.
 
 ## Connect an AI (MCP)
 
@@ -343,7 +343,7 @@ ollama pull embeddinggemma      # multilingual; or bge-m3, qwen3-embedding, nomi
       # MINDCRAB_EMBED_DOC_PREFIX: "search_document: "
 ```
 
-Changing the model re-embeds the vault automatically. Progress and errors are shown in **Settings → Semantic search**; if the API is down, search quietly falls back to keywords. Note text is sent to the embeddings provider you configure — use Ollama if it must stay on your hardware.
+Changing the model re-embeds the vault automatically. Progress and errors are shown in **Settings → Semantic search**; if the API is down, search quietly falls back to keywords. Note text is sent to the embeddings provider you configure — use Ollama if it must stay on your hardware. Notes hidden from AI are not sent.
 
 ## Offline
 
@@ -370,7 +370,8 @@ All options are flags or environment variables.
 | `MINDCRAB_URL` / `MINDCRAB_HOOK_TOKEN` | – | Server and token a `mindcrab hook` asks (without them: local vault) |
 | `MINDCRAB_PROJECT` | folder name | Project for `mindcrab hook session-start` |
 | `MINDCRAB_HOOK_BUDGET` | `150` | Token budget of the session-start hook text |
-| `MINDCRAB_COOKIE_SECURE` | `false` | `Secure` cookie (use with HTTPS) |
+| `MINDCRAB_COOKIE_SECURE` | `false` | Always set the `Secure` cookie (it is also set when the proxy reports HTTPS) |
+| `MINDCRAB_TRUSTED_PROXIES` | `private` | Whose `X-Forwarded-*` headers count: `private` (any loopback/private address), `none`, or a list of addresses and CIDR ranges (`172.18.0.0/16`). Set `none` if the port is open without a proxy |
 | `MINDCRAB_DAILY_DIR` | `Journal` | Daily notes folder |
 | `MINDCRAB_MEMORY_DIR` | `Memory` | Folder for `remember` |
 | `MINDCRAB_TEMPLATES_DIR` | `Templates` | Template notes (`Daily.md` shapes daily notes) |
@@ -397,8 +398,9 @@ Boolean variables accept `1/0`, `true/false`, `yes/no`, `on/off`.
 - Every path from the UI or an AI is normalised; `..`, absolute paths and hidden folders (`.mindcrab`, `.git`, `.obsidian`, `.trash`) are rejected.
 - Rendered Markdown is sanitised (ammonia); attachments are served with a sandboxing CSP and `nosniff`.
 - HTML artifacts and ```` ```html ```` blocks run in sandboxed iframes with an opaque origin (`Content-Security-Policy: sandbox`): they can't read the session cookie or call the API.
-- Share links are random 144-bit tokens; a shared page shows that one note and only the files it links to. Revoke a link and it stops working at once.
-- Tokens are compared in constant time; failed logins are slowed down. Use HTTPS when exposed to the internet.
+- Share links are random 144-bit tokens; a shared page shows that one note and only the files it links to. Revoke a link, or delete the note, and it stops working at once.
+- The browser gets a session of its own, not the token: signing out ends it on the server too, and changing `MINDCRAB_TOKEN` ends all of them. Requests from other websites are refused (over plain http this compares `Origin` with `Host`, so a proxy must pass `Host` on).
+- Tokens are compared in constant time and never logged; failed logins are slowed down. Use HTTPS when exposed to the internet.
 - MCP clients only get vault access — there is no shell or network tool.
 
 ## Development
@@ -408,15 +410,15 @@ cargo test
 cargo run -- --vault ./dev-vault
 ```
 
-The web UI lives in `web/` (plain ES modules, no build step) and is embedded into the binary at compile time.
-The one bundled dependency, CodeMirror, is prebuilt into `web/vendor/cm.js`; `web-src/editor/build.sh` rebuilds it.
-`web-src/icons.py` adds Material Symbols the UI uses to `web/icons.js`, `web-src/share_css.py` regenerates the share page styles.
+The web UI lives in `apps/*/web/` and `web-shared/` (plain ES modules, no build step) and is embedded into the binary at compile time.
+The one bundled dependency, CodeMirror, is prebuilt into `apps/docscrab/web/vendor/cm.js`; `web-src/editor/build.sh` rebuilds it.
+`web-src/icons.py` adds Material Symbols the UI uses to `web-shared/icons.js`, `web-src/share_css.py` regenerates the share page styles.
 
 ## Türkçe hızlı başlangıç
 
 MindCrab, Rust ile yazılmış, kendi sunucunda çalışan Obsidian benzeri bir Markdown not defteri. İçinde MCP sunucusu var. Böylece Claude, Gemini ve Codex gibi asistanlar notlarını **ortak uzun süreli hafıza** olarak kullanabilir.
 
-1. `docker compose up -d` ile başlat ve `http://sunucu:3436` adresine gir. Anahtar `MINDCRAB_TOKEN` içindedir; boş bırakırsan logda görünür.
+1. `docker compose up -d` ile başlat ve `http://sunucu:3436` adresine gir. Anahtar `MINDCRAB_TOKEN` içindedir; boş bırakırsan üretilir; `docker compose exec mindcrab crab-app token` ile görürsün.
 2. **Ayarlar → Yapay zekâ bağla** bölümünden uç noktayı ve hazır yapılandırmaları kopyala.
 3. Anlama göre arama için `MINDCRAB_EMBED_URL` ve `MINDCRAB_EMBED_MODEL` ayarla (Gemini ya da Ollama, yukarıdaki örneklere bak). Böylece "sunucu" araması "Oracle makinesi" geçen notu da bulur.
 4. Uygulamayı telefona kur. Açtığın notlar çevrimdışı da okunur; çevrimdışı yaptığın değişiklikler bağlantı gelince kaydedilir.
@@ -433,4 +435,4 @@ Notlar düz `.md` dosyalarıdır. Var olan bir Obsidian kasasını da bağlayabi
 
 ## License
 
-MIT. Bundled: [Material Symbols](https://github.com/google/material-design-icons) (Apache-2.0), [Roboto Flex](https://github.com/googlefonts/roboto-flex) (OFL-1.1, see `web/fonts/OFL.txt`), [KaTeX](https://katex.org) (MIT) and [Mermaid](https://mermaid.js.org) (MIT) and [CodeMirror](https://codemirror.net) (MIT) — licenses in `web/vendor/`.
+MIT. Bundled: [Material Symbols](https://github.com/google/material-design-icons) (Apache-2.0), [Roboto Flex](https://github.com/googlefonts/roboto-flex) (OFL-1.1, see `web-shared/fonts/OFL.txt`), [KaTeX](https://katex.org) (MIT) and [Mermaid](https://mermaid.js.org) (MIT) and [CodeMirror](https://codemirror.net) (MIT) — licenses in `web/vendor/`.

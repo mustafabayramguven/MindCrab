@@ -84,7 +84,7 @@ async function showConnections() {
     <div class="int-wrap">
       <div class="int-card">
         <strong>Ana MCP Uç Noktası</strong>
-        <code class="int-code">${esc(info.endpoint)}</code>
+        <code class="int-code">${esc(info.url)}</code>
         <div class="muted body-small">Profil: ${esc(info.profile)} · Salt okunur: ${info.read_only ? "evet" : "hayır"}</div>
       </div>
       <div class="int-card">

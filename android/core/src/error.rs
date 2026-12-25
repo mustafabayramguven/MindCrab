@@ -4,6 +4,8 @@
 pub enum CoreError {
     #[error("server address and token are not set")]
     NotConfigured,
+    #[error("the server address must start with https://")]
+    Insecure,
     #[error("wrong token")]
     Unauthorized,
     #[error("no connection: {msg}")]

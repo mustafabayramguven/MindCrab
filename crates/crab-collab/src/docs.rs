@@ -7,6 +7,9 @@ use crab_core::note;
 use crab_core::tables::{self, Table};
 use crab_core::vault::Vault;
 use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 /// Largest HTML artifact accepted.
 pub const MAX_ARTIFACT_BYTES: usize = 5 << 20;
@@ -84,10 +87,9 @@ pub fn outline(content: &str) -> Vec<(usize, usize, String)> {
         }
     }
     // Frontmatter keys are no headings.
-    if let (Some(fm), _) = note::split_frontmatter(content) {
-        let n = fm.split('\n').count() + 1;
-        out.retain(|(i, _, _)| *i > n);
-    }
+    let (_, body) = note::split_frontmatter(content);
+    let first = content[..content.len() - body.len()].matches('\n').count();
+    out.retain(|(i, _, _)| *i >= first);
     out
 }
 
@@ -155,6 +157,7 @@ pub trait DocsExt {
     fn shares(&self, path: Option<&str>) -> AResult<Vec<Share>>;
     fn delete_share(&self, token: &str) -> AResult<()>;
     fn shared_note(&self, token: &str) -> AResult<(String, String, String)>;
+    fn shared_files(&self, token: &str) -> AResult<Arc<HashSet<String>>>;
     fn doc_meta(&self, path: &str) -> AResult<Value>;
 }
 
@@ -387,7 +390,10 @@ impl DocsExt for App {
         if body.is_empty() {
             return Err(bad("empty comment"));
         }
-        if body.len() > MAX_COMMENT || quote.len() > MAX_COMMENT {
+        if [body, quote, prefix, suffix]
+            .iter()
+            .any(|s| s.len() > MAX_COMMENT)
+        {
             return Err(bad("comment too long"));
         }
         let (path, parent, quote) = match parent {
@@ -475,6 +481,9 @@ impl DocsExt for App {
         if old == new {
             return Err(bad("old_text and new_text are the same"));
         }
+        if new.len() > crab_core::vault::MAX_NOTE_BYTES || reason.len() > MAX_COMMENT {
+            return Err(bad("suggestion too long"));
+        }
         match content.matches(old).count() {
             0 => {
                 return Err(bad(
@@ -523,10 +532,11 @@ impl DocsExt for App {
             .idx()
             .suggestion(id)?
             .ok_or_else(|| AppError::NotFound(format!("suggestion {id} not found")))?;
-        if s.status != "pending" {
+        // Claimed first, in one statement: of two decisions at once only one goes on.
+        let status = if accept { "accepted" } else { "rejected" };
+        if !self.idx().decide_suggestion(id, status)? {
             return Err(AppError::Conflict(format!(
-                "suggestion {id} is already {}",
-                s.status
+                "suggestion {id} is already decided"
             )));
         }
         let res = if accept {
@@ -538,18 +548,20 @@ impl DocsExt for App {
                     None,
                     &format!("{} (suggested by {})", source, s.author),
                 )
-                .map_err(|e| match e {
-                    AppError::BadRequest(m) => AppError::Conflict(format!(
-                        "the note changed and the suggestion no longer applies: {m}"
-                    )),
-                    e => e,
+                .map_err(|e| {
+                    // Not applied: the suggestion waits again.
+                    let _ = self.idx().reopen_suggestion(id);
+                    match e {
+                        AppError::BadRequest(m) => AppError::Conflict(format!(
+                            "the note changed and the suggestion no longer applies: {m}"
+                        )),
+                        e => e,
+                    }
                 })?;
             Some(r)
         } else {
             None
         };
-        self.idx()
-            .decide_suggestion(id, if accept { "accepted" } else { "rejected" })?;
         self.emit("suggestions", &s.path, source);
         Ok(res)
     }
@@ -623,16 +635,34 @@ impl DocsExt for App {
 
     /// (path, title, rendered html) for a public share link.
     fn shared_note(&self, token: &str) -> AResult<(String, String, String)> {
-        if token.len() != 36 || !token.chars().all(|c| c.is_ascii_hexdigit()) {
-            return Err(AppError::NotFound("not found".into()));
-        }
-        let path = self
-            .idx()
-            .open_share(token)?
-            .ok_or_else(|| AppError::NotFound("not found".into()))?;
+        let path = share_path(self, token)?;
+        self.idx().count_share_view(token)?;
         let n = self.read_note(&path)?;
-        let html = self.render(&path, &n.content)?;
+        let html = self.render_public(&path, &n.content)?;
+        // What this very page shows is what its visitor may fetch next.
+        let files = Arc::new(crab_core::render::linked_files(&html));
+        SHARED_FILES
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(token.to_string(), (Instant::now(), files));
         Ok((path, n.title, html))
+    }
+
+    /// The vault files a share link opens: exactly those its page links to or embeds.
+    fn shared_files(&self, token: &str) -> AResult<Arc<HashSet<String>>> {
+        // Checked every time, so a revoked link stops at once.
+        let path = share_path(self, token)?;
+        let mut cache = SHARED_FILES.lock().unwrap_or_else(|p| p.into_inner());
+        cache.retain(|_, (at, _)| at.elapsed() < SHARED_FILES_TTL);
+        if let Some((_, files)) = cache.get(token) {
+            return Ok(files.clone());
+        }
+        // Rendered under the lock: a burst of requests for one page renders it once.
+        let n = self.read_note(&path)?;
+        let html = self.render_public(&path, &n.content)?;
+        let files = Arc::new(crab_core::render::linked_files(&html));
+        cache.insert(token.to_string(), (Instant::now(), files.clone()));
+        Ok(files)
     }
 
     /// Extra per-note data for the editor: comment counts, pending suggestions.
@@ -648,6 +678,20 @@ impl DocsExt for App {
         let shares = idx.shares(Some(&path))?.len();
         Ok(json!({"comments": comments, "suggestions": suggestions, "shares": shares}))
     }
+}
+
+type SharedFiles = HashMap<String, (Instant, Arc<HashSet<String>>)>;
+/// Files of recently opened share pages, so each image doesn't render the note again.
+static SHARED_FILES: LazyLock<Mutex<SharedFiles>> = LazyLock::new(Default::default);
+const SHARED_FILES_TTL: Duration = Duration::from_secs(10);
+
+/// The note behind a live share link.
+fn share_path(app: &App, token: &str) -> AResult<String> {
+    let missing = || AppError::NotFound("not found".into());
+    if token.len() != 36 || !token.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(missing());
+    }
+    app.idx().open_share(token)?.ok_or_else(missing)
 }
 
 fn is_list_continuation(before: &[String], next: &str) -> bool {
@@ -681,6 +725,57 @@ mod tests {
     }
 
     const DOC: &str = "---\ntags: [x]\n---\n# Title\n\nintro\n\n## Plan\n\n- one\n- two\n\n### Sub\n\nsub text\n\n## Notes\n\n```\n## not a heading\n```\nend\n";
+
+    #[test]
+    fn shares_open_only_what_the_page_shows() {
+        let (_d, a) = app();
+        a.vault.write("resim.png", b"p").unwrap();
+        a.vault.write("resim.png.bak", b"p").unwrap();
+        a.vault.write("ek.png", b"p").unwrap();
+        a.write_note(
+            "Gizli.md",
+            "---\nprivate: true\n---\nçok gizli ![[ek.png]]",
+            None,
+            "t",
+        )
+        .unwrap();
+        a.write_note(
+            "P.md",
+            "![[resim.png]] ![[Gizli]]\n\n`/api/file/Gizli.md`",
+            None,
+            "t",
+        )
+        .unwrap();
+        a.full_sync().unwrap();
+        let sh = a.create_share("P", None).unwrap();
+        let (_, _, html) = a.shared_note(&sh.token).unwrap();
+        assert!(!html.contains("çok gizli"), "{html}");
+        let files = a.shared_files(&sh.token).unwrap();
+        assert_eq!(files.iter().collect::<Vec<_>>(), ["resim.png"]);
+    }
+
+    #[test]
+    fn a_failed_suggestion_waits_again() {
+        let (_d, a) = app();
+        a.write_note("S.md", "bir iki", None, "t").unwrap();
+        let s = a.suggest("S", "iki", "üç", "", "mcp:x").unwrap();
+        a.write_note("S.md", "bir", None, "t").unwrap();
+        assert!(a.decide_suggestion(s.id, true, "web").is_err());
+        a.write_note("S.md", "bir iki", None, "t").unwrap();
+        a.decide_suggestion(s.id, true, "web").unwrap();
+        assert!(a.decide_suggestion(s.id, true, "web").is_err());
+        assert_eq!(a.vault.read("S.md").unwrap(), "bir üç");
+    }
+
+    #[test]
+    fn outline_keeps_the_first_heading() {
+        let o = outline("---\ntags: [x]\n---\n# İlk\n\n## İki\n");
+        assert_eq!(
+            o.iter().map(|h| h.2.as_str()).collect::<Vec<_>>(),
+            ["İlk", "İki"]
+        );
+        assert_eq!(outline("# Tek\n").len(), 1);
+    }
 
     #[test]
     fn sections() {
@@ -782,5 +877,11 @@ mod tests {
         let sh = a.create_share("V", None).unwrap();
         assert_eq!(a.shared_note(&sh.token).unwrap().0, "V.md");
         assert!(a.shared_note("00").is_err());
+        assert_eq!(a.shares(Some("V.md")).unwrap()[0].views, 1);
+        // Another note at the path of a deleted one is not shared.
+        a.delete_note("V.md", "t").unwrap();
+        a.write_note("V.md", "yeni ve gizli", None, "t").unwrap();
+        assert!(a.shared_note(&sh.token).is_err());
+        assert!(a.shared_files(&sh.token).is_err());
     }
 }

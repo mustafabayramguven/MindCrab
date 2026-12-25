@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Builds web/share.css (the public share page) from the parts of web/app.css it needs.
+"""Builds apps/docscrab/web/share.css (the public share page) from the parts of web-shared/app.css it needs.
 Run after changing the colour tokens, the rendered-markdown styles or the v1 block styles."""
 import pathlib, re
 
 root = pathlib.Path(__file__).resolve().parent.parent
-css = (root / "web/app.css").read_text()
+css = (root / "web-shared/app.css").read_text()
 fonts = css[css.index("@font-face") : css.index(":root {")]
 tokens = css[css.index(":root {") : css.index("/* ", css.index(":root.dark"))]
 i = css.index("/* Rendered markdown */")
@@ -23,7 +23,7 @@ a.plain { color: inherit; border: 0; cursor: default; }
 .smart-filter { display: none; }
 @media print { footer { display: none; } main { padding: 0; } }
 """
-(root / "web/share.css").write_text(
+(root / "apps/docscrab/web/share.css").write_text(
     "/* Public share page — generated from app.css by web-src/share_css.py; don't edit by hand. */\n"
     + fonts + tokens + "\n" + md + "\n" + "".join(keep) + page
 )

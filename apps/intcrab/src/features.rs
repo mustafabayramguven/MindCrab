@@ -22,6 +22,7 @@ pub struct AiView {
     pub scope: Scope,
     ignore: Arc<Ignore>,
     private: HashSet<String>,
+    vault: Vault,
 }
 
 impl AiView {
@@ -45,6 +46,28 @@ impl AiView {
     /// Writable = readable, inside the scope and the connection isn't read-only.
     pub fn can_write(&self, path: &str) -> bool {
         !self.scope.read_only && self.can_read(path)
+    }
+
+    /// [`Self::can_read`] for a note about to be read from disk or written: also checks
+    /// where its path really leads (a symlink inside the vault) and what the file says
+    /// right now, since the index may not have seen a fresh `ai: false` yet.
+    pub fn can_open(&self, path: &str) -> bool {
+        self.can_read(path)
+            && self
+                .vault
+                .real_rel(path)
+                .is_ok_and(|real| real == path || self.can_read(&real))
+            && (self.scope.hidden
+                || !crab_core::note::is_note_path(path)
+                || !self
+                    .vault
+                    .read(path)
+                    .is_ok_and(|c| crab_core::note::content_private(&c)))
+    }
+
+    /// [`Self::can_open`] and the connection isn't read-only.
+    pub fn can_change(&self, path: &str) -> bool {
+        !self.scope.read_only && self.can_open(path)
     }
 }
 
@@ -245,13 +268,21 @@ impl App {
         let path = self.vault.root().join(IGNORE_FILE);
         let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
         let mut cache = self.ignore_cache.lock().unwrap_or_else(|p| p.into_inner());
-        if cache.0 != mtime || cache.1.is_none() {
-            let ig = Arc::new(Ignore::parse(
-                &std::fs::read_to_string(&path).unwrap_or_default(),
-            ));
-            *cache = (mtime, Some(ig));
+        if let Some(ig) = cache.1.as_ref().filter(|_| cache.0 == mtime) {
+            return ig.clone();
         }
-        cache.1.clone().unwrap()
+        let ig = match std::fs::read(&path) {
+            Ok(b) => Arc::new(Ignore::parse(&String::from_utf8_lossy(&b))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Arc::default(),
+            Err(e) => {
+                // The rules are there but unreadable: hide everything rather than
+                // nothing, and look again next time.
+                tracing::error!("reading {IGNORE_FILE}: {e}");
+                return Arc::new(Ignore::everything());
+            }
+        };
+        *cache = (mtime, Some(ig.clone()));
+        ig
     }
 
     pub fn ai_view(&self, scope: Scope) -> AResult<AiView> {
@@ -259,6 +290,7 @@ impl App {
             scope,
             ignore: self.ignore(),
             private: self.idx().private_paths()?,
+            vault: self.vault.clone(),
         })
     }
 
@@ -272,6 +304,13 @@ impl App {
             .into_iter()
             .filter(|p| private.contains(p) || ig.matches(p))
             .collect())
+    }
+
+    pub(crate) fn ai_hidden_set(&self) -> anyhow::Result<HashSet<String>> {
+        match self.ai_hidden_paths() {
+            Ok(v) => Ok(v.into_iter().collect()),
+            Err(e) => Err(anyhow::anyhow!("{e}")),
+        }
     }
 
     // ------------------------------------------------------------ connections
@@ -787,7 +826,7 @@ impl App {
             .list(Some(&self.settings.memory_dir), false, 10_000)?;
         let mut all = Vec::new();
         for n in notes {
-            if view.is_some_and(|v| !v.can_read(&n.path)) {
+            if view.is_some_and(|v| !v.can_open(&n.path)) {
                 continue;
             }
             if let Ok(c) = self.vault.read(&n.path) {
@@ -873,6 +912,18 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let a = App::open(d.path(), None, Settings::default()).unwrap();
         (d, a)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_rules_hide_everything() {
+        let (_d, a) = app();
+        a.write_note("A.md", "x", None, "t").unwrap();
+        // A folder in its place: there, but not readable as a file (also for root).
+        std::fs::create_dir(a.vault.root().join(IGNORE_FILE)).unwrap();
+        assert!(a.ignore().matches("A.md"));
+        std::fs::remove_dir(a.vault.root().join(IGNORE_FILE)).unwrap();
+        assert!(!a.ignore().matches("A.md"));
     }
 
     #[test]
