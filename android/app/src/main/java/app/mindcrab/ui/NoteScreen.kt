@@ -96,12 +96,9 @@ fun NoteScreen(path: String, onBack: () -> Unit, onOpenNote: (String) -> Unit) {
                 val tail = Uri.decode(url.substringBefore('#').substringBefore('?'))
                     .substringAfter("about:blank")
                     .trimStart('/')
-                if (tail.endsWith(".md", ignoreCase = true)) {
-                    openTarget(tail)
-                    true
-                } else {
-                    false
-                }
+                // Anything else (data:, content:, …) stays closed: the note is the only page here.
+                if (tail.endsWith(".md", ignoreCase = true)) openTarget(tail)
+                true
             }
         }
     }
@@ -163,6 +160,7 @@ private fun NoteWebView(html: String, onLink: (String) -> Boolean, modifier: Mod
             WebView(ctx).apply {
                 settings.javaScriptEnabled = false
                 settings.blockNetworkImage = true // no image downloads: saves data
+                settings.blockNetworkLoads = true
                 settings.allowFileAccess = false
                 settings.allowContentAccess = false
                 setBackgroundColor(android.graphics.Color.TRANSPARENT)
@@ -265,6 +263,7 @@ private fun notePage(body: String, c: ColorScheme, dark: Boolean): String {
 
     return buildString {
         append("<!DOCTYPE html><html><head><meta charset=\"utf-8\">")
+        append("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">")
         append("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">")
         append("<meta name=\"color-scheme\" content=\"").append(if (dark) "dark" else "light").append("\">")
         append("<style>").append(css).append("</style></head><body><article>")

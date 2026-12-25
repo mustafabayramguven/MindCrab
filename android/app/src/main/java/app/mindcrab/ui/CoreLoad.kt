@@ -69,6 +69,7 @@ fun <T : Any> rememberCoreLoad(
 /** A short Turkish message for an error from the core (or anything else). */
 fun Throwable.userMessage(): String = when (val e = this) {
     is CoreException.NotConfigured -> "Sunucu henüz ayarlanmamış."
+    is CoreException.Insecure -> "Sunucu adresi https:// ile başlamalı. Ayarlardan adresi düzeltip yeniden bağlan."
     is CoreException.Unauthorized -> "Token geçersiz ya da yetkisi yok. Token'ı kontrol et."
     is CoreException.Network -> "Sunucuya ulaşılamadı. Bağlantını kontrol et." + detail(e.msg)
     is CoreException.Server -> "Sunucu hatası (${e.status})." + detail(e.msg)

@@ -615,7 +615,11 @@ fn worker(app: Arc<App>, rx: Receiver<()>) {
     // Only a success resets the backoff; edits during an outage don't shorten it.
     let mut backoff = BACKOFF_MIN;
     loop {
-        let pending = match app.idx().pending_chunks(emb.cfg.batch) {
+        // Without a list of the hidden notes nothing is sent.
+        let pending = match app
+            .ai_hidden_set()
+            .and_then(|h| app.idx().pending_chunks(emb.cfg.batch, &h))
+        {
             Ok(p) => p,
             Err(e) => {
                 tracing::warn!("embedder: {e:#}");

@@ -225,17 +225,18 @@ impl MindCrab {
         log: &habits::Log,
         today: NaiveDate,
     ) -> BTreeSet<NaiveDate> {
+        let oldest = habits::history_start(today);
         let mut set: BTreeSet<NaiveDate> = items
             .iter()
             .filter_map(done_on)
             .filter_map(recur::date)
-            .filter(|x| *x <= today)
+            .filter(|x| (oldest..=today).contains(x))
             .collect();
         for def in log.defs.iter().filter(|h| h.kind != HabitKind::Bad) {
             for (_, date) in log.events.keys().filter(|(id, _)| *id == def.id) {
                 if let Some(x) = recur::date(date) {
                     let v = habits::view_day(log, def, x);
-                    if v.success && x <= today {
+                    if v.success && (oldest..=today).contains(&x) {
                         set.insert(x);
                     }
                 }

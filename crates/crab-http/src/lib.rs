@@ -4,10 +4,11 @@ pub mod error;
 pub mod etag;
 pub mod events;
 pub mod files;
+pub mod sessions;
 pub mod switcher;
 
 use axum::Router;
-use axum::http::Request;
+use axum::http::{Request, Uri};
 use axum::middleware;
 use axum::routing::{get, post};
 use crab_core::App;
@@ -15,8 +16,11 @@ use std::sync::Arc;
 use tower_http::compression::CompressionLayer;
 use tower_http::trace::TraceLayer;
 
-pub use auth::{COOKIE, Limiter, bearer, client_key, eq, too_many};
-pub use error::{ApiError, ApiResult, run};
+pub use auth::{
+    COOKIE, Limiter, bearer, client_key, cross_site, cross_site_denied, eq, secure_cookie, too_many,
+};
+pub use error::{ApiError, ApiResult, internal, run};
+pub use sessions::Sessions;
 pub use switcher::AppLinks;
 
 /// Common configuration shared by every sub-application server.
@@ -33,6 +37,7 @@ pub struct BaseState {
     pub app: Arc<App>,
     pub cfg: HttpConfig,
     pub login_limit: Limiter,
+    pub sessions: Sessions,
     pub list_tags: std::sync::Mutex<
         std::collections::HashMap<&'static str, (etag::Gen, axum::http::HeaderValue)>,
     >,
@@ -40,9 +45,11 @@ pub struct BaseState {
 
 impl BaseState {
     pub fn new(app: Arc<App>, cfg: HttpConfig) -> Arc<Self> {
+        let sessions = Sessions::new(app.data_dir.join("web_sessions.json"), &cfg.web_token);
         Arc::new(Self {
             app,
             cfg,
+            sessions,
             login_limit: Limiter::new(),
             list_tags: std::sync::Mutex::new(std::collections::HashMap::new()),
         })
@@ -94,6 +101,22 @@ pub fn mount_api(
     Router::new().merge(protected).merge(public)
 }
 
+/// Request URI for logs, with the secret part of `/mcp/{token}` and `/s/{token}` URLs and
+/// the query of an OAuth `/callback/` masked.
+fn log_uri(uri: &Uri) -> String {
+    let path = uri.path();
+    if path.starts_with("/callback/") {
+        return format!("{path}?<masked>");
+    }
+    for prefix in ["/mcp/", "/s/"] {
+        match path.strip_prefix(prefix) {
+            Some(rest) if !rest.is_empty() => return format!("{prefix}<token>"),
+            _ => {}
+        }
+    }
+    uri.to_string()
+}
+
 /// Applies standard compression, tracing and body-size layers to a sub-application router.
 pub fn finish_router(router: Router, max_body_bytes: usize) -> Router {
     router
@@ -101,15 +124,10 @@ pub fn finish_router(router: Router, max_body_bytes: usize) -> Router {
         .layer(CompressionLayer::new().gzip(true).br(true))
         .layer(
             TraceLayer::new_for_http().make_span_with(|req: &Request<_>| {
-                let uri = req.uri();
-                let masked = match uri.path().strip_prefix("/mcp/") {
-                    Some(rest) if !rest.is_empty() => "/mcp/<token>".to_string(),
-                    _ => uri.to_string(),
-                };
                 tracing::debug_span!(
                     "request",
                     method = %req.method(),
-                    uri = %masked,
+                    uri = %log_uri(req.uri()),
                     version = ?req.version(),
                 )
             }),
@@ -152,4 +170,30 @@ pub fn serve(router: Router, host: &str, port: u16, label: &str) -> anyhow::Resu
             .await?;
             Ok(())
         })
+}
+
+/// Query-string booleans: `1`, `true`, `yes`, `on` (serde itself only takes `true`).
+pub fn flag<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    let s = <String as serde::Deserialize>::deserialize(d)?;
+    Ok(matches!(
+        s.to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes" | "on"
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secrets_in_urls_are_not_logged() {
+        let log = |u: &str| log_uri(&u.parse().unwrap());
+        assert_eq!(log("/mcp/mc_secret?x=1"), "/mcp/<token>");
+        assert_eq!(log("/s/abc/file/x.png"), "/s/<token>");
+        assert_eq!(
+            log("/callback/youtube?code=x&state=y"),
+            "/callback/youtube?<masked>"
+        );
+        assert_eq!(log("/api/tree?x=1"), "/api/tree?x=1");
+    }
 }

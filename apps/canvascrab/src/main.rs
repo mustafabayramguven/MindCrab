@@ -1,8 +1,8 @@
 use anyhow::Result;
-use axum::extract::{Query, State};
-use axum::routing::get;
+use axum::extract::{DefaultBodyLimit, Query, State};
+use axum::routing::{get, post};
 use axum::{Json, Router};
-use canvascrab::{list_canvases, read_canvas, write_canvas};
+use canvascrab::{board, list_canvases, write_canvas};
 use clap::Parser;
 use clap::builder::BoolishValueParser;
 use crab_core::{App, Settings, watch};
@@ -59,6 +59,7 @@ struct PathQ {
 struct PutCanvas {
     path: String,
     content: Value,
+    expected_hash: Option<String>,
 }
 
 async fn api_canvases(State(st): State<Arc<BaseState>>) -> ApiResult<Json<Value>> {
@@ -72,13 +73,7 @@ async fn api_get_canvas(
     State(st): State<Arc<BaseState>>,
     Query(q): Query<PathQ>,
 ) -> ApiResult<Json<Value>> {
-    run(&st.app, move |app| {
-        let raw = read_canvas(app, &q.path)?;
-        let data: Value =
-            serde_json::from_str(&raw).unwrap_or_else(|_| json!({"nodes":[],"edges":[]}));
-        Ok(Json(json!({ "path": q.path, "content": data })))
-    })
-    .await
+    run(&st.app, move |app| Ok(Json(board(app, &q.path)?))).await
 }
 
 async fn api_put_canvas(
@@ -87,8 +82,9 @@ async fn api_put_canvas(
 ) -> ApiResult<Json<Value>> {
     run(&st.app, move |app| {
         let text = serde_json::to_string(&r.content).map_err(anyhow::Error::from)?;
-        let path = write_canvas(app, &r.path, &text, "canvascrab")?;
-        Ok(Json(json!({ "ok": true, "path": path })))
+        let expected = r.expected_hash.as_deref();
+        let (path, hash) = write_canvas(app, &r.path, &text, expected, "canvascrab")?;
+        Ok(Json(json!({ "path": path, "hash": hash })))
     })
     .await
 }
@@ -112,10 +108,50 @@ async fn api_note(
     .await
 }
 
+#[derive(Deserialize)]
+struct RenderReq {
+    path: String,
+    content: String,
+}
+
+/// Text cards.
+async fn api_render(
+    State(st): State<Arc<BaseState>>,
+    Json(r): Json<RenderReq>,
+) -> ApiResult<Json<Value>> {
+    run(&st.app, move |app| {
+        Ok(Json(json!({ "html": app.render(&r.path, &r.content)? })))
+    })
+    .await
+}
+
+/// Note cards.
+async fn api_preview(
+    State(st): State<Arc<BaseState>>,
+    Query(q): Query<PathQ>,
+) -> ApiResult<Json<Value>> {
+    run(&st.app, move |app| {
+        let path = app.find_note(&q.path)?;
+        Ok(Json(json!({
+            "path": path,
+            "title": app.title_of(&path),
+            "html": app.preview(&path, None)?,
+        })))
+    })
+    .await
+}
+
 fn router(base: Arc<BaseState>) -> Router {
     let protected = Router::new()
         .route("/canvases", get(api_canvases))
-        .route("/canvas", get(api_get_canvas).put(api_put_canvas))
+        .route(
+            "/canvas",
+            get(api_get_canvas)
+                .put(api_put_canvas)
+                .layer(DefaultBodyLimit::max(crab_core::vault::MAX_NOTE_BYTES)),
+        )
+        .route("/render", post(api_render))
+        .route("/preview", get(api_preview))
         .route("/notes", get(api_notes))
         .route("/note", get(api_note))
         .route("/file/{*path}", get(crab_http::files::file::<BaseState>))
@@ -160,7 +196,7 @@ fn main() -> Result<()> {
     let (web_token, is_new) = crab_core::ensure_token(&app.data_dir, env_tok, "MINDCRAB_TOKEN")?;
     if is_new {
         tracing::warn!(
-            "generated login token (saved in {}/mindcrab_token): {web_token}",
+            "generated a login token: read it from {}/mindcrab_token",
             app.data_dir.display()
         );
     }
@@ -187,14 +223,29 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let a =
             App::open_with_db(d.path(), None, "canvascrab.db", Settings::default(), None).unwrap();
+        let b = board(&a, "Board").unwrap();
         assert_eq!(
-            read_canvas(&a, "Board").unwrap(),
-            r#"{"nodes":[],"edges":[]}"#
+            (&b["content"]["nodes"], &b["hash"]),
+            (&json!([]), &json!("new"))
         );
-        let p = write_canvas(&a, "Board", r#"{"nodes":[{"id":"1","type":"text","text":"hi","x":0,"y":0,"width":200,"height":100}],"edges":[]}"#, "test").unwrap();
+        let text = r#"{"nodes":[{"id":"1","type":"text","text":"hi","x":0,"y":0,"width":200,"height":100}],"edges":[]}"#;
+        let (p, hash) = write_canvas(&a, "Board", text, Some("new"), "test").unwrap();
         assert_eq!(p, "Board.canvas");
-        assert!(read_canvas(&a, "Board.canvas").unwrap().contains("\"hi\""));
-        assert!(write_canvas(&a, "Bad", r#"{"edges":[]}"#, "test").is_err());
+        let b = board(&a, "Board.canvas").unwrap();
+        assert_eq!(b["content"]["nodes"][0]["text"], "hi");
+        assert_eq!(b["hash"], json!(hash));
+        // A stale copy or a second board of the same name can't replace it.
+        let empty = r#"{"nodes":[],"edges":[]}"#;
+        for old in ["new", "0000"] {
+            assert!(write_canvas(&a, "Board", empty, Some(old), "test").is_err());
+        }
+        assert!(write_canvas(&a, "Board", empty, Some(&hash), "test").is_ok());
+        assert!(write_canvas(&a, "Bad", r#"{"edges":[]}"#, None, "test").is_err());
+        // A broken file is an error, not an empty board to be saved over it.
+        std::fs::write(d.path().join("Broken.canvas"), "{oops").unwrap();
+        assert!(board(&a, "Broken").is_err());
+        std::fs::write(d.path().join("Blank.canvas"), "").unwrap();
+        assert!(board(&a, "Blank").is_ok());
         assert_eq!(list_canvases(&a).unwrap(), vec!["Board.canvas"]);
     }
 }

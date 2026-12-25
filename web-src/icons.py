@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Adds every Material Symbols (Rounded, weight 400) icon the web UI names to web/icons.js.
+"""Adds every Material Symbols (Rounded, weight 400) icon the web UI names to web-shared/icons.js.
 
 Usage: npm pack @material-symbols/svg-400 && tar xzf material-symbols-svg-400-*.tgz
        python3 web-src/icons.py path/to/package/rounded
@@ -8,10 +8,11 @@ import json, re, sys, pathlib
 
 root = pathlib.Path(__file__).resolve().parent.parent
 src = pathlib.Path(sys.argv[1])
-js = (root / "web/icons.js").read_text()
+js = (root / "web-shared/icons.js").read_text()
 head, body = js[: js.index("{")], js[js.index("{") : js.rindex("}") + 1]
 icons = json.loads(body)
-text = "".join(p.read_text() for p in (root / "web").glob("*.js")) + (root / "web/index.html").read_text()
+files = [*root.glob("web-shared/*.js"), *root.glob("apps/*/web/*.js"), *root.glob("apps/*/web/index.html")]
+text = "".join(p.read_text() for p in files)
 names = set(re.findall(r'data-icon="([a-z0-9_]+)"', text))
 names |= set(re.findall(r'\bI\(\s*"([a-z0-9_]+)"', text))
 names |= set(re.findall(r'\bicon:\s*"([a-z0-9_]+)"', text))
@@ -33,5 +34,5 @@ for n in sorted(names):
     if d:
         icons[n] = d.group(1)
         added.append(n)
-(root / "web/icons.js").write_text(head + json.dumps(icons, separators=(",", ":")) + ";\n")
+(root / "web-shared/icons.js").write_text(head + json.dumps(icons, separators=(",", ":")) + ";\n")
 print(len(added), "added:", " ".join(added))

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+**Security and reliability.** The result of a full review of the code.
+
+- **Sign-in:** the browser gets its own session instead of the token in a cookie. Signing out ends it on the server, changing `MINDCRAB_TOKEN` ends all of them; a browser that is signed in now stays signed in. Requests that change something are refused when they come from another website. Generated tokens are no longer written to the log (`docker compose exec mindcrab crab-app token` prints yours). New `MINDCRAB_TRUSTED_PROXIES`.
+- **Shares** show only files the note really links to, end when the note is deleted, and never include the content of private notes embedded in them.
+- **Hidden from AI** now holds in every place: embeds, links, counts, history, tables, semantic search and error messages. Hidden notes are not sent to the embeddings provider.
+- **Canvas:** a board that was changed elsewhere, or could not be loaded, is no longer overwritten; making a board with a name that exists doesn't empty it. `GET /api/canvas` returns `{path, content, hash}`, `PUT` takes `expected_hash`.
+- **Smart tables:** a `|` always ends a cell, also between backticks (as in GitHub Markdown); unknown column types are text, ratings go up to 20.
+- **Web app:** links from other sites can't create notes without asking. Offline copies are dropped after 30 days without reaching the server.
+- **DayCrab, CanvasCrab, DocsCrab and IntCrab on their own:** the calendar, text and note cards, sharing, images and the connection page work again.
+- **TideCrab:** sign-in with a platform is tied to the browser that started it; tokens and keys are kept out of error messages.
+- **Android:** only `https://` server addresses (plain `http://` just for the phone itself, `127.0.0.1`); a wrong year or a huge repeat interval no longer freezes or crashes the app; release builds without a signing key stay unsigned.
+
 **Connections for your own devices.** A connection limited to folders can now be allowed to see hidden notes (`ai: false`, `.mcpignore`) in those folders, so an app of yours can file private data that no AI connection can read. Off by default, also for existing connections.
 
 **TideCrab, social stats as a separate app.** YouTube, Instagram and TikTok numbers from the official APIs, written into smart tables: `Sosyal/Videolar.md` (one row per video or post), `Sosyal/Hesaplar.md` (accounts) and `Sosyal/Geçmiş.md` (one row a day, with charts). Optional: MindCrab doesn't include it and works the same without it. TideCrab writes into MindCrab through MindCrab's MCP endpoint with a connection key you make in Settings > Connections, limited to the `Sosyal` folder, so it can't read or change any other note; it checks the note's hash before each write, so your own edits and columns are kept. Own login page (port 3441), read-only platform scopes, tokens refreshed automatically and kept in its data folder (0600). About 7 MB of memory idle, 9 MB after fetching 200 videos. Image `ghcr.io/<owner>/tidecrab`, compose profile `stats`. Setup guide in Turkish: `docs/tidecrab.md`.

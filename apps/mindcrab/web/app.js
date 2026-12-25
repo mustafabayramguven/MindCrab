@@ -14,6 +14,8 @@ const dirOf = (p) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "");
 const fold = (s) => s.toLocaleLowerCase(LANG).normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/ı/g, "i");
 const isMobile = () => matchMedia("(max-width: 840px)").matches;
 const encPath = (p) => p.split("/").map(encodeURIComponent).join("/");
+// Hand-written links may hold a bare "%"; take those as they are.
+const decode = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
 
 const store = {
   get(k, d) { try { const v = localStorage.getItem("mc." + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
@@ -108,7 +110,7 @@ const ed = createEditor($("#editor"), {
   fileUrl: (target) => { const p = resolveName(target); return p ? "/api/file/" + encPath(p) : null; },
   artifactUrl: (target) => { const p = resolveName(target); return p ? "/api/artifact/" + encPath(p) : null; },
   openLink: (target) => openWikilink(target),
-  openUrl: (href) => { if (/^https?:|^mailto:/.test(href)) window.open(href, "_blank", "noopener"); else openWikilink(decodeURIComponent(href)); },
+  openUrl: (href) => { if (/^https?:|^mailto:/.test(href)) window.open(href, "_blank", "noopener"); else openWikilink(decode(href)); },
   openTag: (tag) => (location.hash = "#/tag/" + encodeURIComponent(tag)),
   openDate: (d) => openDaily(d),
   chartData: (spec) => docs.chartData(spec),
@@ -880,7 +882,8 @@ async function newCanvas(folder = "") {
   const name = await dialogPrompt({ title: t("action.newCanvas"), label: t("canvas.newName"), value: (folder ? folder + "/" : "") + (LANG === "tr" ? "Tuval" : "Canvas") });
   if (!name) return;
   try {
-    const r = await api("PUT", "/api/canvas", { path: name, content: { nodes: [], edges: [] } });
+    // "new": an existing board of that name must not be emptied.
+    const r = await api("PUT", "/api/canvas", { path: name, content: { nodes: [], edges: [] }, expected_hash: "new" });
     await loadTree();
     location.hash = "#/c/" + encPath(r.path);
   } catch (e) { fail(e); }
@@ -942,6 +945,20 @@ async function deleteFolder(folder) {
   try { await api("DELETE", "/api/folder?path=" + encodeURIComponent(folder)); await loadTree(); } catch (e) { fail(e); }
 }
 
+/** Creating something because of an address needs a yes, unless it was a click in this app:
+ * another website can send the browser to `#/new/…` too, and the login goes along. */
+function mayCreate(name, own) {
+  return own || dialogPrompt({ title: t("route.createQ"), text: name, input: false });
+}
+async function routeDaily(date, own) {
+  const d = new Date(), pad = (n) => String(n).padStart(2, "0");
+  const day = date || `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const path = `${S.settings?.daily_dir || "Journal"}/${day}.md`;
+  if (S.notes.some((n) => n.path === path)) return go(path);
+  if (await mayCreate(path, own)) return openDaily(date);
+  if (S.view === "empty") route();
+}
+
 async function openDaily(date) {
   try { const r = await api("POST", "/api/daily", typeof date === "string" ? { date } : {}); await loadTree(); go(r.path); } catch (e) { fail(e); }
 }
@@ -957,14 +974,16 @@ function resolveName(target) {
   const file = (S.files || []).find((p) => fold(p) === fold(name) || fold(p.split("/").pop()) === fold(name.split("/").pop()));
   return file || (name.includes(".") && !/\.md$/i.test(name) ? name : null);
 }
-function openWikilink(target) {
+function openWikilink(target, own = true) {
   const [name, anchor] = String(target).split("#");
   if (!name && anchor) return scrollToHeading(anchor);
   const p = resolveName(name);
   if (p && /\.md$/i.test(p)) { if (anchor) S.pendingAnchor = anchor; return go(p); }
   if (p && /\.canvas$/i.test(p)) return (location.hash = "#/c/" + encPath(p));
   if (p && S.files?.includes(p)) return window.open("/api/file/" + encPath(p), "_blank", "noopener");
-  location.hash = "#/new/" + encodeURIComponent(name);
+  const h = "#/new/" + encodeURIComponent(name);
+  if (own) clicked = h;
+  location.hash = h;
 }
 
 /** Smart tables and charts in the preview read from (and write to) the editor text. */
@@ -1513,20 +1532,31 @@ function go(path) {
   const h = "#/n/" + encPath(path);
   if (location.hash === h) route(); else location.hash = h;
 }
+// The in-app link that was just clicked (see mayCreate).
+let clicked = null;
+document.addEventListener("click", (e) => {
+  const a = e.isTrusted && e.target.closest?.("a[href^='#/']");
+  if (a) clicked = a.hash;
+}, true);
 async function route() {
   const h = location.hash.slice(1);
+  const own = clicked === location.hash;
+  clicked = null;
   try {
-    if (h.startsWith("/n/")) return await openNote(decodeURIComponent(h.slice(3)));
+    if (h.startsWith("/n/")) return await openNote(decode(h.slice(3)));
     if (h.startsWith("/new/")) {
-      const target = decodeURIComponent(h.slice(5));
+      const target = decode(h.slice(5));
       let path = target;
+      const known = S.notes.find((n) => n.path === target || n.path === target + ".md");
+      if (known) return go(known.path);
+      if (!(await mayCreate(target, own))) { history.replaceState(null, "", location.pathname); return S.view === "empty" ? route() : undefined; }
       try { path = (await api("POST", "/api/note", { path: target })).path; } catch (e) { if (e.status !== 409) throw e; }
       await loadTree();
       return go(path.toLowerCase().endsWith(".md") ? path : path + ".md");
     }
     if (h.startsWith("/tag/")) {
       if (S.dirty) await save();
-      const tag = decodeURIComponent(h.slice(5));
+      const tag = decode(h.slice(5));
       const r = await api("GET", "/api/search?limit=200&q=" + encodeURIComponent("tag:" + tag));
       showList(`#${tag}`, r.hits);
       if (isMobile()) setDrawer(false);
@@ -1537,11 +1567,11 @@ async function route() {
     if (h === "/calendar") return await views.showCalendar();
     if (h === "/activity") return await views.showActivity();
     if (h === "/review") return await views.showReview();
-    if (h === "/daily") { history.replaceState(null, "", location.pathname); return openDaily(); }
-    if (h.startsWith("/date/")) { history.replaceState(null, "", location.pathname); return openDaily(h.slice(6)); }
-    if (h.startsWith("/find/")) { history.replaceState(null, "", location.pathname); return openWikilink(decodeURIComponent(h.slice(6))); }
-    if (h.startsWith("/c/")) return await showCanvas(decodeURIComponent(h.slice(3)));
-    if (h.startsWith("/a/")) return await docs.showArtifact(decodeURIComponent(h.slice(3)));
+    if (h === "/daily") { history.replaceState(null, "", location.pathname); return await routeDaily("", own); }
+    if (h.startsWith("/date/")) { history.replaceState(null, "", location.pathname); return await routeDaily(h.slice(6), own); }
+    if (h.startsWith("/find/")) { history.replaceState(null, "", location.pathname); return openWikilink(decode(h.slice(6)), own); }
+    if (h.startsWith("/c/")) return await showCanvas(decode(h.slice(3)));
+    if (h.startsWith("/a/")) return await docs.showArtifact(decode(h.slice(3)));
     if (h === "/share" || h === "/share-failed") {
       history.replaceState(null, "", location.pathname);
       if (h === "/share-failed") toast(t("share.failed"));
@@ -1766,7 +1796,7 @@ document.addEventListener("mouseover", (e) => {
   const a = e.target.closest("#preview a.wikilink[data-note], #panel-body a.panel-item[href^='#/n/'], .hover-card a.wikilink[data-note]");
   if (e.target.closest("#hover-card")) { clearTimeout(hover.hideTimer); return; }
   if (!a) { if (hover.anchor) { clearTimeout(hover.hideTimer); hover.hideTimer = setTimeout(hideHover, 250); } return; }
-  if (!a.dataset.note) a.dataset.note = decodeURIComponent(a.getAttribute("href").slice(4));
+  if (!a.dataset.note) a.dataset.note = decode(a.getAttribute("href").slice(4));
   if (hover.anchor === a) return;
   clearTimeout(hover.timer);
   clearTimeout(hover.hideTimer);

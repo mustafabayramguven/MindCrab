@@ -96,6 +96,13 @@ impl IndexHook for CollabHook {
         migrate_collab(conn)
     }
 
+    /// A deleted note's share links die with it, or a later note at the same path would be
+    /// public from the start. Comments and suggestions stay, for when the note is restored.
+    fn on_remove(&self, tx: &rusqlite::Transaction<'_>, path: &str, _private: bool) -> Result<()> {
+        tx.execute("DELETE FROM shares WHERE path=?1", [path])?;
+        Ok(())
+    }
+
     fn on_rename(&self, tx: &rusqlite::Transaction<'_>, from: &str, to: &str) -> Result<()> {
         for table in ["comments", "suggestions", "shares"] {
             tx.execute(
@@ -196,11 +203,13 @@ pub trait CollabExt {
         reason: &str,
     ) -> Result<i64>;
     fn decide_suggestion(&self, id: i64, status: &str) -> Result<bool>;
+    fn reopen_suggestion(&self, id: i64) -> Result<()>;
     fn pending_suggestion_count(&self) -> Result<i64>;
     fn shares(&self, path: Option<&str>) -> Result<Vec<Share>>;
     fn add_share(&self, token: &str, path: &str, expires: Option<i64>) -> Result<()>;
     fn delete_share(&self, token: &str) -> Result<bool>;
     fn open_share(&self, token: &str) -> Result<Option<String>>;
+    fn count_share_view(&self, token: &str) -> Result<()>;
 }
 
 impl CollabExt for Index {
@@ -381,6 +390,14 @@ impl CollabExt for Index {
         )? > 0)
     }
 
+    fn reopen_suggestion(&self, id: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE suggestions SET status='pending', decided=NULL WHERE id=?1",
+            [id],
+        )?;
+        Ok(())
+    }
+
     fn pending_suggestion_count(&self) -> Result<i64> {
         Ok(self.conn.query_row(
             "SELECT COUNT(*) FROM suggestions WHERE status='pending'",
@@ -431,7 +448,13 @@ impl CollabExt for Index {
             > 0)
     }
 
-    /// The note behind a live share link (and counts the view).
+    fn count_share_view(&self, token: &str) -> Result<()> {
+        self.conn
+            .execute("UPDATE shares SET views=views+1 WHERE token=?1", [token])?;
+        Ok(())
+    }
+
+    /// The note behind a live share link.
     fn open_share(&self, token: &str) -> Result<Option<String>> {
         let row: Option<(String, Option<i64>)> = self
             .conn
@@ -442,11 +465,7 @@ impl CollabExt for Index {
             )
             .optional()?;
         match row {
-            Some((p, exp)) if exp.is_none_or(|e| e > now_ms()) => {
-                self.conn
-                    .execute("UPDATE shares SET views=views+1 WHERE token=?1", [token])?;
-                Ok(Some(p))
-            }
+            Some((p, exp)) if exp.is_none_or(|e| e > now_ms()) => Ok(Some(p)),
             _ => Ok(None),
         }
     }

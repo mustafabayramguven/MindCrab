@@ -8,8 +8,9 @@ pub struct Http {
     agent: ureq::Agent,
 }
 
-/// Largest API response read (a page of 50 videos is ~100 KB).
-const MAX_BODY: u64 = 8 << 20;
+/// Largest API response read (a page of 50 videos is 100 KB to 1 MB, depending on the
+/// descriptions). The whole app is meant to fit in 64 MB of memory.
+const MAX_BODY: u64 = 2 << 20;
 
 impl Http {
     pub fn new() -> Http {
@@ -140,21 +141,35 @@ pub fn api_error(v: &Value) -> Option<String> {
     })
 }
 
-/// Drops anything that looks like a token from error text (it reaches logs and the UI).
+/// Drops anything that looks like a secret from error text (it reaches logs and the UI):
+/// `…token=`, `…secret=`, `code=` parameters and any long run of random characters.
 pub fn scrub(s: &str) -> String {
-    s.split_whitespace()
-        .map(|w| {
-            let long_secret = w.len() > 32
-                && w.chars()
-                    .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
-            if w.contains("token=") || long_secret {
-                "<redacted>"
-            } else {
-                w
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+    let part = |c: char| c.is_ascii_alphanumeric() || "-_./+=~|%&?".contains(c);
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while !rest.is_empty() {
+        let end = rest.find(|c| !part(c)).unwrap_or(rest.len());
+        let (run, tail) = rest.split_at(end);
+        let low = run.to_ascii_lowercase();
+        let named = ["token=", "secret=", "code=", "key="]
+            .iter()
+            .any(|k| low.contains(k));
+        let random = run.len() >= 32
+            && run.chars().any(|c| c.is_ascii_digit())
+            && run.chars().any(|c| c.is_ascii_alphabetic());
+        out.push_str(if named || random { "<redacted>" } else { run });
+        let gap = tail.find(part).unwrap_or(tail.len());
+        out.push_str(&tail[..gap]);
+        rest = &tail[gap..];
+    }
+    out
+}
+
+/// An id a platform gave us, safe to put into a request path.
+pub fn is_id(s: &str) -> bool {
+    (1..=64).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// Percent-encodes a query value.
@@ -227,7 +242,20 @@ mod tests {
             api_error(&json!({"error":{"code":"ok","message":""}})),
             None
         );
-        assert!(scrub("x?access_token=abc y").contains("<redacted>"));
+        for secret in [
+            "x?access_token=abc y",
+            "bad client_secret=short",
+            "Invalid code=4/abc.",
+            r#"{"client_secret":"0123456789abcdef0123456789abcdef"}"#,
+            "refresh 1//0gAbCdEfGhIjKlMnOpQrStUvWxYz012345 expired",
+        ] {
+            assert!(scrub(secret).contains("<redacted>"), "{secret}");
+        }
+        assert_eq!(
+            scrub("Quota  exceeded for 1234, see the docs."),
+            "Quota  exceeded for 1234, see the docs."
+        );
+        assert!(is_id("17895_x-Y") && !is_id("") && !is_id("../me") && !is_id("1?a=b"));
     }
 
     #[test]

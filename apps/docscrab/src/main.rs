@@ -2,6 +2,7 @@ use docscrab::{api, standalone};
 
 use anyhow::Result;
 use axum::Router;
+use axum::routing::get;
 use clap::builder::BoolishValueParser;
 use clap::{Parser, Subcommand};
 use crab_collab::CollabHook;
@@ -48,6 +49,7 @@ enum Cmd {
 
 fn router(base: Arc<BaseState>) -> Router {
     let protected = api::routes::<BaseState>()
+        .route("/file/{*path}", get(crab_http::files::file::<BaseState>))
         .with_state(base.clone())
         .merge(standalone::routes(base.clone()));
     let public = api::public_routes::<BaseState>().with_state(base.clone());
@@ -99,7 +101,7 @@ fn main() -> Result<()> {
     app.full_sync()?;
     if is_new {
         tracing::warn!(
-            "generated login token (saved in {}/mindcrab_token): {web_token}",
+            "generated a login token: read it from {}/mindcrab_token",
             app.data_dir.display()
         );
     }

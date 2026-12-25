@@ -22,6 +22,7 @@ use crate::features::AiView;
 use crate::scope::Profile;
 use crate::store::StoreExt;
 use crab_core::index::Index;
+use crab_core::vault::Vault;
 use regex::Regex;
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
@@ -939,8 +940,9 @@ impl MemoryStoreExt for Index {
     /// every earlier `since` cursor into a full read.
     fn set_memory_dir(&mut self, dir: &str) -> anyhow::Result<()> {
         let prefix = format!("{}/", dir.trim_matches('/'));
-        meta_set(&self.conn, "memory_dir", &prefix)?;
+        // Compared before it is overwritten, or a changed folder would never be noticed.
         let same_dir = meta_get(&self.conn, "memory_dir")?.as_deref() == Some(prefix.as_str());
+        meta_set(&self.conn, "memory_dir", &prefix)?;
         let same_ver = meta_get(&self.conn, "memory_ver")?.and_then(|v| v.parse::<i64>().ok())
             == Some(MEMORY_VERSION);
         if same_dir && same_ver && meta_get(&self.conn, "memory_epoch")?.is_some() {
@@ -1529,7 +1531,7 @@ impl App {
             .into_iter()
             .find(|r| r.status == "active" && view.is_none_or(|v| v.can_read(&r.path)))
             .ok_or_else(|| AppError::BadRequest(format!("no active memory ^{id}")))?;
-        if view.is_some_and(|v| !v.can_write(&row.path)) {
+        if view.is_some_and(|v| !v.can_change(&row.path)) {
             return Err(AppError::BadRequest(format!(
                 "this connection may not change '{}'",
                 row.path
@@ -1605,7 +1607,14 @@ impl App {
             .as_deref()
             .map(str::trim)
             .filter(|p| !p.is_empty());
-        let path = self.memory_target_path(input);
+        // The one place that writes: checked here too, whatever the caller did.
+        let path = Vault::clean_note(&self.memory_target_path(input))
+            .map_err(|e| AppError::BadRequest(e.to_string()))?;
+        if view.is_some_and(|v| !v.can_change(&path)) {
+            return Err(AppError::BadRequest(
+                "this connection may not change that memory topic".into(),
+            ));
+        }
         let visible = |p: &str| view.is_none_or(|v| v.can_read(p));
         let fp = fingerprint(&c.text);
         let queue = |reason: &'static str, similar: Option<String>| -> AResult<MemOutcome> {
@@ -1647,7 +1656,7 @@ impl App {
             .find(|r| r.status == "active" && visible(&r.path));
         if let Some(d) = dup {
             // Saying it again confirms it is still true.
-            if !review && view.is_none_or(|v| v.can_write(&d.path)) {
+            if !review && view.is_none_or(|v| v.can_change(&d.path)) {
                 self.confirm_locked(&d, &input.source)?;
             }
             return Ok(MemOutcome::Duplicate { id: d.id });
@@ -2064,7 +2073,7 @@ impl App {
         if pending > 0 {
             o.insert("pending".into(), json!(pending));
         }
-        if v.can_read("MEMORY.md") && self.vault.exists("MEMORY.md") {
+        if v.can_open("MEMORY.md") && self.vault.exists("MEMORY.md") {
             o.insert("guide".into(), json!("MEMORY.md"));
         }
         if v.scope.read_only {
@@ -2345,7 +2354,7 @@ impl App {
     fn synonym_groups(&self, v: &AiView) -> Vec<Vec<HashSet<String>>> {
         SYNONYM_NOTES
             .iter()
-            .filter(|n| v.can_read(n))
+            .filter(|n| v.can_open(n))
             .find_map(|n| self.vault.read(n).ok())
             .map(|c| parse_synonyms(&c))
             .unwrap_or_default()

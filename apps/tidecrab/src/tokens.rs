@@ -78,42 +78,40 @@ impl Store {
     }
 
     pub fn get(&self, p: Platform) -> Option<Token> {
-        self.map.lock().unwrap().get(p.key()).cloned()
+        super::locked(&self.map).get(p.key()).cloned()
     }
 
     pub fn put(&self, p: Platform, t: Token) -> Result<()> {
-        let mut m = self.map.lock().unwrap();
+        let mut m = super::locked(&self.map);
         m.insert(p.key().into(), t);
         self.save(&m)
     }
 
+    /// Saves a refreshed token over the one with `old` access, and returns it. When the
+    /// platform was connected anew meanwhile that token is returned instead; `None`
+    /// when it was disconnected.
+    pub fn swap(&self, p: Platform, old: &str, t: Token) -> Result<Option<Token>> {
+        let mut m = super::locked(&self.map);
+        match m.get(p.key()) {
+            None => Ok(None),
+            Some(now) if now.access != old => Ok(Some(now.clone())),
+            Some(_) => {
+                m.insert(p.key().into(), t.clone());
+                self.save(&m)?;
+                Ok(Some(t))
+            }
+        }
+    }
+
     pub fn remove(&self, p: Platform) -> Result<()> {
-        let mut m = self.map.lock().unwrap();
+        let mut m = super::locked(&self.map);
         m.remove(p.key());
         self.save(&m)
     }
 
     fn save(&self, m: &HashMap<String, Token>) -> Result<()> {
-        let tmp = self.path.with_extension("json.tmp");
-        let body = serde_json::to_vec_pretty(m)?;
-        {
-            use std::io::Write;
-            let mut opts = std::fs::OpenOptions::new();
-            opts.write(true).create(true).truncate(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                opts.mode(0o600);
-            }
-            let mut f = opts
-                .open(&tmp)
-                .with_context(|| format!("writing {}", tmp.display()))?;
-            f.write_all(&body)?;
-            f.sync_all()?;
-        }
-        std::fs::rename(&tmp, &self.path)
-            .with_context(|| format!("writing {}", self.path.display()))?;
-        Ok(())
+        crab_core::app::write_private(&self.path, &serde_json::to_vec_pretty(m)?)
+            .with_context(|| format!("writing {}", self.path.display()))
     }
 }
 
@@ -148,7 +146,13 @@ mod tests {
             let mode = std::fs::metadata(&path).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
         }
+        let new = || Token::new("b".into(), None, None);
+        let t = s2.swap(Platform::TikTok, "a", new()).unwrap().unwrap();
+        assert_eq!(t.access, "b");
+        let t = s2.swap(Platform::TikTok, "a", new()).unwrap().unwrap();
+        assert_eq!(t.access, "b", "connected anew: keep that one");
         s2.remove(Platform::TikTok).unwrap();
+        assert!(s2.swap(Platform::TikTok, "b", new()).unwrap().is_none());
         assert!(Store::open(path).unwrap().get(Platform::TikTok).is_none());
     }
 }

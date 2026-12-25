@@ -341,7 +341,7 @@ pub fn write(sink: &dyn Sink, dir: &str, snaps: &[Snapshot]) -> Result<()> {
         let a = &s.account;
         let mut r = Row::new();
         r.insert("Platform".into(), json!(s.platform.label()));
-        r.insert("Hesap".into(), json!(a.name));
+        r.insert("Hesap".into(), json!(super::one_line(&a.name)));
         put(&mut r, "Takipçi", u(a.followers));
         put(&mut r, "Takip", u(a.following));
         put(&mut r, "Toplam izlenme", u(a.total_views));
@@ -395,7 +395,7 @@ pub fn write(sink: &dyn Sink, dir: &str, snaps: &[Snapshot]) -> Result<()> {
                 let mut r = Row::new();
                 r.insert("Platform".into(), json!(s.platform.label()));
                 r.insert("Tür".into(), json!(sl.kind));
-                r.insert("Değer".into(), json!(sl.value));
+                r.insert("Değer".into(), json!(super::one_line(&sl.value)));
                 put(&mut r, "Oran (%)", f(sl.share));
                 put(&mut r, "İzlenme", u(sl.views));
                 put(&mut r, "İzlenme süresi (dk)", f(sl.minutes));

@@ -1357,7 +1357,8 @@ fn parse_query(q: &str) -> ParsedQuery {
         }
         if !phrase {
             if let Some(tag) = t.strip_prefix("tag:").or_else(|| t.strip_prefix('#')) {
-                if !tag.is_empty() {
+                // Each filter is one more subquery: a query made of thousands stays cheap.
+                if !tag.is_empty() && out.tags.len() < 32 {
                     out.tags.push(tag.to_lowercase());
                 }
                 return;

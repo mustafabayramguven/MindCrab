@@ -379,6 +379,17 @@ impl App {
         Ok(render::render_with(path, content, &resolver, &load))
     }
 
+    /// [`Self::render`] for people outside (a share link): notes marked private are not
+    /// pulled in through `![[Note]]` or a chart's `table:`.
+    pub fn render_public(&self, path: &str, content: &str) -> AResult<String> {
+        let resolver = self.idx().resolver_snapshot()?;
+        let load = |p: &str| {
+            let text = self.vault.read(p).ok()?;
+            (!note::content_private(&text)).then_some(text)
+        };
+        Ok(render::render_with(path, content, &resolver, &load))
+    }
+
     // ---------------------------------------------------------------- writes
 
     fn check_hash(&self, path: &str, expected: Option<&str>) -> AResult<Option<String>> {
@@ -1353,13 +1364,34 @@ pub fn ensure_token(
     let mut buf = [0u8; 24];
     getrandom::fill(&mut buf).map_err(|e| anyhow!("random: {e}"))?;
     let t = format!("mc_{}", hex::encode(buf));
-    std::fs::write(&file, &t)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))?;
-    }
+    write_private(&file, t.as_bytes())?;
     Ok((t, true))
+}
+
+/// Writes a file only its owner can read, atomically: it never exists with wider
+/// permissions, and a symlink or an old temp file in its place is not followed.
+pub fn write_private(file: &std::path::Path, data: &[u8]) -> Result<()> {
+    use std::io::Write as _;
+    let mut b = [0u8; 8];
+    getrandom::fill(&mut b).map_err(|e| anyhow!("random: {e}"))?;
+    let name = file.file_name().context("file name")?.to_string_lossy();
+    let tmp = file.with_file_name(format!(".{name}.{}.tmp", hex::encode(b)));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    let done = opts
+        .open(&tmp)
+        .and_then(|mut f| {
+            f.write_all(data)?;
+            f.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&tmp, file));
+    if let Err(e) = done {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1370,6 +1402,19 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let a = App::open(d.path(), None, Settings::default()).unwrap();
         (d, a)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn new_tokens_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let (t, new) = ensure_token(d.path(), None, "X_TOKEN").unwrap();
+        assert!(new);
+        let m = std::fs::metadata(d.path().join("x_token")).unwrap();
+        assert_eq!(m.permissions().mode() & 0o777, 0o600);
+        assert_eq!(ensure_token(d.path(), None, "X_TOKEN").unwrap(), (t, false));
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1);
     }
 
     #[test]

@@ -380,7 +380,7 @@ fn main() -> Result<()> {
             );
             if web_new {
                 tracing::warn!(
-                    "generated a login token (saved in {}/mindcrab_token): {web_token}",
+                    "generated a login token: read it from {}/mindcrab_token or with `mindcrab token`",
                     app.data_dir.display()
                 );
             }
@@ -394,42 +394,10 @@ fn main() -> Result<()> {
                 cookie_secure: cli.cookie_secure,
             };
             let router = server::router(server::shared(app, cfg));
-            let addr = format!("{}:{}", cli.host, cli.port);
-            tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build()?
-                .block_on(async move {
-                    let listener = tokio::net::TcpListener::bind(&addr).await?;
-                    tracing::info!("MindCrab listening on http://{addr}  (MCP: /mcp)");
-                    // Peer addresses feed the per-client login/MCP throttle.
-                    axum::serve(
-                        listener,
-                        router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-                    )
-                    .with_graceful_shutdown(shutdown())
-                    .await?;
-                    Ok(())
-                })
+            crab_http::serve(router, &cli.host, cli.port, "MindCrab")
         }
         Cmd::Reindex | Cmd::Hook { .. } | Cmd::HookConfig { .. } => unreachable!(),
     }
-}
-
-async fn shutdown() {
-    let ctrl_c = async {
-        let _ = tokio::signal::ctrl_c().await;
-    };
-    #[cfg(unix)]
-    let term = async {
-        if let Ok(mut s) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        {
-            s.recv().await;
-        }
-    };
-    #[cfg(not(unix))]
-    let term = std::future::pending::<()>();
-    tokio::select! { _ = ctrl_c => {}, _ = term => {} }
-    tracing::info!("shutting down");
 }
 
 /// Newline-delimited JSON-RPC over stdio.
@@ -447,7 +415,13 @@ fn stdio(app: Arc<App>, read_only: bool, profile: scope::Profile) -> Result<()> 
             continue;
         }
         let reply = match serde_json::from_str(&line) {
-            Ok(msg) => mcp::handle(&app, &mut session, msg),
+            Ok(msg) => {
+                // Nothing watches the vault here: pick up edits (a new `ai: false`!) first.
+                if let Err(e) = app.full_sync() {
+                    tracing::warn!("sync: {e:#}");
+                }
+                mcp::handle(&app, &mut session, msg)
+            }
             Err(e) => Some(
                 serde_json::json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":format!("parse error: {e}")}}),
             ),

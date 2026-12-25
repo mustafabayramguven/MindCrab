@@ -4,7 +4,9 @@ use anyhow::Result;
 use crab_core::app::App;
 use crab_core::note;
 use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use regex::Regex;
 use std::fmt::Write as _;
+use std::sync::LazyLock;
 
 fn esc(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -54,11 +56,25 @@ fn strip_title<'a>(html: &'a str, title: &str) -> &'a str {
 /// Public read-only page for a share link. Files linked from the note are served
 /// through the share token.
 pub fn share_page(title: &str, body_html: &str, token: &str) -> String {
-    let body = strip_title(body_html, title)
-        .replace("/api/file/", &format!("/s/{token}/file/"))
-        .replace("/api/artifact/", &format!("/s/{token}/file/"))
-        // Internal links lead nowhere for a visitor.
-        .replace("href=\"#/n/", "data-href=\"#/n/");
+    // Links and embeds only: code samples that mention these paths stay as written.
+    let mut body = strip_title(body_html, title).to_string();
+    for attr in ["src", "href", "data-src"] {
+        for from in ["/api/file/", "/api/artifact/"] {
+            body = body.replace(
+                &format!(" {attr}=\"{from}"),
+                &format!(" {attr}=\"/s/{token}/file/"),
+            );
+        }
+    }
+    // Internal links lead nowhere for a visitor, and where the notes are kept is not theirs
+    // to know. (Inside tags only: a text can't hold a bare `<`.)
+    const TAG: &str = r#"(<[a-z0-9]+(?: [a-z-]+="[^"]*")*?)"#;
+    static NOTE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(&format!(r#"{TAG} data-note="[^"]*""#)).unwrap());
+    static HREF: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(&format!(r##"{TAG} href="#/n/[^"]*""##)).unwrap());
+    let body = NOTE.replace_all(&body, "$1");
+    let body = HREF.replace_all(&body, "$1 data-href=\"\"");
     format!(
         "<!doctype html>\n<html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
 <meta name=\"robots\" content=\"noindex\"><link rel=\"icon\" href=\"/icon.svg\"><title>{t}</title>\
@@ -73,7 +89,14 @@ pub fn share_page(title: &str, body_html: &str, token: &str) -> String {
 // ------------------------------------------------------------------ docx
 
 fn xml(s: &str) -> String {
-    s.replace('&', "&amp;")
+    // Characters XML 1.0 has no way to write; Word refuses a file that contains them.
+    let ok = |c: &char| {
+        matches!(c, '\t' | '\n' | '\r') || (*c >= ' ' && !matches!(c, '\u{fffe}' | '\u{ffff}'))
+    };
+    s.chars()
+        .filter(ok)
+        .collect::<String>()
+        .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
@@ -635,6 +658,19 @@ impl ZipWriter {
 mod tests {
     use super::*;
     use crab_core::app::Settings;
+
+    #[test]
+    fn a_shared_page_does_not_name_other_notes() {
+        let h = share_page(
+            "T",
+            r##"<p><a class="wikilink" data-note="Ozel/Plan.md" data-anchor="" href="#/n/Ozel/Plan.md">plan</a>
+<a href="#/n/Ozel/B.md">b</a> <a href="https://x.org/README.md">web</a> <img src="/api/file/a.png"> data-note="yazi"</p>"##,
+            "tok",
+        );
+        assert!(!h.contains("Ozel"), "{h}");
+        assert!(h.contains("https://x.org/README.md") && h.contains("/s/tok/file/a.png"));
+        assert!(h.contains(r#" data-note="yazi"</p>"#), "text stays: {h}");
+    }
 
     #[test]
     fn crc_and_docx() {

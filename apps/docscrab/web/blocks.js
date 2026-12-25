@@ -22,12 +22,14 @@ export function splitRow(line) {
   if (s.startsWith("|")) s = s.slice(1);
   if (s.endsWith("|") && !s.endsWith("\\|")) s = s.slice(0, -1);
   const cells = [];
-  let cur = "", code = false;
+  let cur = "";
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
     if (c === "\\" && s[i + 1] === "|") { cur += "\\|"; i++; }
-    else if (c === "`") { code = !code; cur += c; }
-    else if (c === "|" && !code) { cells.push(cur.trim()); cur = ""; }
+    else if (c === "|") { // also between backticks, as in GitHub Markdown and tables.rs
+      cells.push(cur.trim());
+      cur = "";
+    }
     else cur += c;
   }
   cells.push(cur.trim());
@@ -76,7 +78,10 @@ export function findTables(content) {
   return out;
 }
 
-export const colType = (tb, col) => tb.schema?.columns?.[col]?.type || "text";
+/** A column's type; anything unknown is text (it ends up in class names and lookups). */
+export const colType = (tb, col) => { const ty = tb.schema?.columns?.[col]?.type; return TYPES.includes(ty) ? ty : "text"; };
+/** Highest value of a rating column (tables.rs has the same limits). */
+const ratingMax = (tb, col) => { const n = Math.trunc(Number(tb.schema?.columns?.[col]?.max ?? 5)); return Number.isFinite(n) ? Math.max(1, Math.min(20, n)) : 5; };
 export const colOptions = (tb, col) => tb.schema?.columns?.[col]?.options || [];
 const unesc = (s) => String(s ?? "").replace(/\\\|/g, "|");
 const CHECKED = new Set(["[x]", "[X]", "x", "X", "✓", "✅", "true", "yes"]);
@@ -107,7 +112,7 @@ export function cellText(tb, col, v) {
   let out;
   switch (colType(tb, col)) {
     case "checkbox": out = v === true || /^(true|1|x|\[x\]|yes|evet|✓|✅|done)$/i.test(s.trim()) ? "[x]" : "[ ]"; break;
-    case "rating": { const max = tb.schema.columns?.[col]?.max || 5; const n = parseInt(s, 10) || 0; out = String(Math.max(0, Math.min(max, n))); break; }
+    case "rating": { const max = ratingMax(tb, col); const n = parseInt(s, 10) || 0; out = String(Math.max(0, Math.min(max, n))); break; }
     case "select": out = s.trim(); ensureOption(tb, col, out); break;
     case "multi": { const parts = s.split(",").map((p) => p.trim()).filter(Boolean); parts.forEach((p) => ensureOption(tb, col, p)); out = parts.join(", "); break; }
     case "person": { const x = s.trim(); out = !x || x.startsWith("[[") || x.startsWith("@") ? x : `[[${x}]]`; break; }
@@ -393,7 +398,7 @@ export function renderSmartTable(tb, { onChange, readonly } = {}) {
       case "checkbox": return `<input type="checkbox" ${v ? "checked" : ""} ${editable ? "" : "disabled"} tabindex="-1">`;
       case "select": { if (!v) return ""; const o = colOptions(tb, col).find((x) => x.name === v); return chip(v, o?.color); }
       case "multi": return v.map((x) => chip(x, colOptions(tb, col).find((o) => o.name === x)?.color)).join(" ");
-      case "rating": { const max = tb.schema.columns?.[col]?.max || 5; let s = ""; for (let k = 1; k <= max; k++) s += `<button type="button" class="star${k <= v ? " on" : ""}" data-star="${k}" ${editable ? "" : "disabled"}>★</button>`; return `<span class="stars">${s}</span>`; }
+      case "rating": { const max = ratingMax(tb, col); let s = ""; for (let k = 1; k <= max; k++) s += `<button type="button" class="star${k <= v ? " on" : ""}" data-star="${k}" ${editable ? "" : "disabled"}>★</button>`; return `<span class="stars">${s}</span>`; }
       case "date": return v ? `<span class="date-chip">${I("calendar_month")}${fmtDate(v)}</span>` : "";
       case "number": return v === null ? "" : esc(typeof v === "number" ? v.toLocaleString(LANG) : v);
       case "url": return v ? `<a href="${esc(/^https?:\/\//.test(v) ? v : "https://" + v)}" target="_blank" rel="noopener">${esc(v.replace(/^https?:\/\/(www\.)?/, "").slice(0, 40))}</a>` : "";
@@ -410,13 +415,13 @@ export function renderSmartTable(tb, { onChange, readonly } = {}) {
     let h = "<thead><tr>";
     for (const col of tb.header) {
       const ty = colType(tb, col);
-      h += `<th data-col="${esc(col)}" class="t-${ty}"><button type="button" class="th-btn">${I(TYPE_ICONS[ty])}<span>${esc(col)}</span></button></th>`;
+      h += `<th data-col="${esc(col)}" class="t-${esc(ty)}"><button type="button" class="th-btn">${I(TYPE_ICONS[ty])}<span>${esc(col)}</span></button></th>`;
     }
     if (editable) h += `<th class="th-add"><button type="button" class="th-btn add-col" title="${esc(t("tbl.addCol"))}">${I("add")}</button></th>`;
     h += "</tr></thead><tbody>";
     for (const ri of idx) {
       h += `<tr data-row="${ri}">`;
-      tb.header.forEach((col, ci) => { h += `<td data-col="${esc(col)}" class="t-${colType(tb, col)}">${cellHtml(col, tb.rows[ri][ci] ?? "")}</td>`; });
+      tb.header.forEach((col, ci) => { h += `<td data-col="${esc(col)}" class="t-${esc(colType(tb, col))}">${cellHtml(col, tb.rows[ri][ci] ?? "")}</td>`; });
       if (editable) h += `<td class="row-tools"><button type="button" class="row-menu" title="${esc(t("action.more"))}">${I("more_vert")}</button></td>`;
       h += "</tr>";
     }
@@ -478,13 +483,13 @@ export function tableJson(tb) {
   return { id: tb.schema?.id ?? null, columns: tb.header.map((h) => ({ name: h, type: colType(tb, h) })), rows: tb.rows.map((r) => Object.fromEntries(tb.header.map((h, i) => [h, typed(tb, h, r[i])]))) };
 }
 
-const num = (v) => (typeof v === "number" ? v : Array.isArray(v) ? v.length : v === true ? 1 : parseFloat(String(v ?? "").replace(",", ".")) || 0);
+const num = (v) => { const n = typeof v === "number" ? v : Array.isArray(v) ? v.length : v === true ? 1 : parseFloat(String(v ?? "").replace(",", ".")); return Number.isFinite(n) ? n : 0; };
 
 function niceTicks(max, n = 5) {
-  if (max <= 0) return [0, 1];
+  if (!(max > 1e-9) || !Number.isFinite(max)) return [0, 1];
   const raw = max / n, mag = 10 ** Math.floor(Math.log10(raw)), step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= raw) || raw;
   const ticks = [];
-  for (let v = 0; v <= max + step * 0.001; v += step) ticks.push(+v.toFixed(10));
+  for (let i = 0; i <= 2 * n && i * step <= max + step * 0.001; i++) ticks.push(+(i * step).toFixed(10));
   if (ticks[ticks.length - 1] < max) ticks.push(+(ticks[ticks.length - 1] + step).toFixed(10));
   return ticks;
 }
@@ -582,7 +587,10 @@ addEventListener("message", (e) => {
   if (e.data.type === "mc-height" && !f.dataset.fixed) f.style.height = Math.min(Math.max(+e.data.h || 0, 60), 2400) + "px";
 });
 function track(iframe) {
-  const watch = () => { if (iframe.contentWindow) frames.set(iframe.contentWindow, iframe); };
+  const watch = () => {
+    for (const [w, f] of frames) if (!f.isConnected) frames.delete(w); // redrawn since
+    if (iframe.contentWindow) frames.set(iframe.contentWindow, iframe);
+  };
   iframe.addEventListener("load", watch);
   return iframe;
 }
@@ -598,16 +606,24 @@ export function htmlFrame(html, height) {
   f.src = "/frame.html";
   if (height) { f.style.height = height + "px"; f.dataset.fixed = "1"; }
   track(f);
-  f.addEventListener("load", () => f.contentWindow?.postMessage({ type: "mc-html", html }, "*"));
+  // Once: a later load is another page (a link in the HTML was followed), not our host page.
+  f.addEventListener("load", () => f.contentWindow?.postMessage({ type: "mc-html", html }, "*"), { once: true });
   wrap.append(f);
   return wrap;
+}
+
+/** The path as the browser will request it: `..` (also as %2e%2e) must not lead elsewhere. */
+function isArtifactUrl(src) {
+  let u;
+  try { u = new URL(src, location.origin); } catch { return false; }
+  return u.origin === location.origin && u.pathname === src.split(/[?#]/)[0] && /^\/(api\/artifact|s\/[0-9a-f]{36}\/file)\//.test(u.pathname);
 }
 
 /** An .html file of the vault (served sandboxed by /api/artifact/…). */
 export function artifactFrame(src, name, height) {
   const wrap = document.createElement("div");
   wrap.className = "mc-frame artifact";
-  if (!/^\/(api\/artifact|s\/[0-9a-f]{36}\/file)\//.test(src)) return wrap;
+  if (!isArtifactUrl(src)) return wrap;
   const bar = document.createElement("div");
   bar.className = "frame-bar";
   bar.innerHTML = `${I("web")}<span>${esc(name || src.split("/").pop())}</span><a href="${esc(src)}" target="_blank" rel="noopener" title="${esc(t("embed.open"))}">${I("open_in_new")}</a>`;
@@ -627,7 +643,8 @@ export function urlEmbed(url) {
   let src = null, video = false;
   try {
     const u = new URL(url);
-    if (u.protocol !== "https:") throw 0;
+    // Never this server itself: with scripts and its own origin it would be the app.
+    if (u.protocol !== "https:" || u.origin === location.origin) throw 0;
     const yt = /(?:youtube\.com\/(?:watch\?.*v=|shorts\/)|youtu\.be\/)([\w-]{6,})/.exec(url);
     const vm = /vimeo\.com\/(\d+)/.exec(url);
     if (yt) { src = `https://www.youtube-nocookie.com/embed/${yt[1]}`; video = true; }

@@ -3,7 +3,7 @@
 //!
 //! Quota: about 1 + items/50 × 2 units of the 10 000 free daily units per run.
 
-use super::http::{Http, float, num, with_query};
+use super::http::{Http, float, is_id, num, with_query};
 use super::{
     Account, Creds, Day, Options, Platform, Retention, Slice, Snapshot, Table, Token, Video,
 };
@@ -19,7 +19,20 @@ const SCOPES: &str = "https://www.googleapis.com/auth/youtube.readonly https://w
 /// Revenue and ad metrics; only for channels in the YouTube Partner Program.
 const MONETARY: &str = "https://www.googleapis.com/auth/yt-analytics-monetary.readonly";
 
-pub fn authorize_url(c: &Creds, redirect: &str, state: &str, revenue: bool) -> String {
+/// PKCE (S256): the challenge for a verifier.
+fn challenge(verifier: &str) -> String {
+    use base64::Engine as _;
+    use sha2::{Digest, Sha256};
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(verifier))
+}
+
+pub fn authorize_url(
+    c: &Creds,
+    redirect: &str,
+    state: &str,
+    verifier: &str,
+    revenue: bool,
+) -> String {
     let scopes = if revenue {
         format!("{SCOPES} {MONETARY}")
     } else {
@@ -37,6 +50,8 @@ pub fn authorize_url(c: &Creds, redirect: &str, state: &str, revenue: bool) -> S
             ("prompt", "consent"),
             ("include_granted_scopes", "true"),
             ("state", state),
+            ("code_challenge", &challenge(verifier)),
+            ("code_challenge_method", "S256"),
         ],
     )
 }
@@ -52,11 +67,12 @@ fn token_from(v: &Value) -> Result<Token> {
     ))
 }
 
-pub fn exchange(h: &Http, c: &Creds, code: &str, redirect: &str) -> Result<Token> {
+pub fn exchange(h: &Http, c: &Creds, code: &str, redirect: &str, verifier: &str) -> Result<Token> {
     let v = h.post_form(
         TOKEN,
         &[
             ("code", code),
+            ("code_verifier", verifier),
             ("client_id", &c.id),
             ("client_secret", &c.secret),
             ("redirect_uri", redirect),
@@ -162,7 +178,11 @@ pub fn fetch(h: &Http, token: &str, o: &Options) -> Result<Snapshot> {
     // Video ids, newest first.
     let mut ids: Vec<String> = Vec::new();
     let mut page = String::new();
-    while !uploads.is_empty() && ids.len() < max {
+    // 50 a page: 20 pages cover the 1000-item maximum; more means a loop.
+    for _ in 0..40 {
+        if uploads.is_empty() || ids.len() >= max {
+            break;
+        }
         let mut q = vec![
             ("part", "contentDetails"),
             ("playlistId", uploads.as_str()),
@@ -173,12 +193,15 @@ pub fn fetch(h: &Http, token: &str, o: &Options) -> Result<Snapshot> {
         }
         let v = h.get(&format!("{API}/playlistItems"), &q, Some(token))?;
         for it in v["items"].as_array().into_iter().flatten() {
-            if let Some(id) = it["contentDetails"]["videoId"].as_str() {
+            if let Some(id) = it["contentDetails"]["videoId"]
+                .as_str()
+                .filter(|i| is_id(i))
+            {
                 ids.push(id.to_string());
             }
         }
         match v["nextPageToken"].as_str() {
-            Some(p) if !p.is_empty() => page = p.to_string(),
+            Some(p) if !p.is_empty() && p != page => page = p.to_string(),
             _ => break,
         }
     }
@@ -828,11 +851,11 @@ mod tests {
             id: "id.apps".into(),
             secret: "s".into(),
         };
-        let u = authorize_url(&c, "https://n.example/callback/youtube", "st", false);
+        let u = authorize_url(&c, "https://n.example/callback/youtube", "st", "v", false);
         assert!(u.starts_with(AUTH));
         assert!(!u.contains("monetary"));
         assert!(
-            authorize_url(&c, "https://n.example/callback/youtube", "st", true)
+            authorize_url(&c, "https://n.example/callback/youtube", "st", "v", true)
                 .contains("yt-analytics-monetary.readonly")
         );
         assert!(u.contains("access_type=offline"));

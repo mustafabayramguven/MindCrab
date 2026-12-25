@@ -49,8 +49,8 @@ MindCrab kullanmıyorsan TideCrab notları düz bir Markdown klasörüne de yaza
    `.env` repoda `.gitignore` içinde; hiçbir anahtarı repoya ya da nota koyma.
 3. TideCrab'in veri klasörünü aç: `mkdir -p tidecrab && sudo chown 1000:1000 tidecrab`
 4. `docker compose --profile stats pull tidecrab && docker compose --profile stats up -d tidecrab`
-5. İlk açılışta giriş anahtarı üretilir: `docker logs tidecrab` içinde görünür ve
-   `tidecrab/tidecrab_token` dosyasına yazılır (istersen `.env`'de `TIDECRAB_TOKEN` ver,
+5. İlk açılışta giriş anahtarı üretilir: `docker compose exec tidecrab crab-app token`
+   ile görürsün; `tidecrab/tidecrab_token` dosyasında durur (istersen `.env`'de `TIDECRAB_TOKEN` ver,
    en az 16 karakter).
 6. Tarayıcıda TideCrab'i aç, anahtarla giriş yap, her platformda **Bağla**'ya bas ve izin
    ver. Birkaç saniye sonra notlar MindCrab'de dolar.

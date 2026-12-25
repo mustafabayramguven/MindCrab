@@ -84,22 +84,40 @@ impl Vault {
         self.root.join(clean_rel)
     }
 
-    /// [`Self::abs`] for file I/O. Rejects paths that leave the vault through a symlink:
-    /// the deepest part of the path that exists is resolved and must stay under the
-    /// root (so files and folders that don't exist yet can still be created).
-    fn io_path(&self, rel: &str) -> Result<PathBuf> {
+    /// [`Self::abs`] for file I/O. Rejects paths that leave the vault through a symlink,
+    /// or reach one of its hidden folders (`.mindcrab`, `.trash`) that way.
+    pub fn io_path(&self, rel: &str) -> Result<PathBuf> {
+        self.real_rel(rel)?;
+        Ok(self.abs(rel))
+    }
+
+    /// Where `rel` really is, relative to the vault, with symlinks followed: the deepest
+    /// part of the path that exists is resolved and must stay under the root (so files
+    /// and folders that don't exist yet can still be created).
+    pub fn real_rel(&self, rel: &str) -> Result<String> {
         let p = self.abs(rel);
         let mut cur = p.as_path();
         loop {
             if fs::symlink_metadata(cur).is_ok() {
                 // Exists, possibly as a dangling link (which canonicalize rejects).
-                let inside = cur
-                    .canonicalize()
-                    .is_ok_and(|real| real.starts_with(&self.root));
-                if !inside {
+                let real = cur.canonicalize().ok();
+                let Some(inside) = real
+                    .as_deref()
+                    .and_then(|r| r.strip_prefix(&self.root).ok())
+                else {
                     bail!("path leaves the vault: {rel}");
+                };
+                let hidden =
+                    |c: Component| c.as_os_str().to_str().is_none_or(|s| s.starts_with('.'));
+                if inside.components().any(hidden) {
+                    bail!("path leads into a hidden folder: {rel}");
                 }
-                return Ok(p);
+                let full = inside.join(p.strip_prefix(cur).unwrap_or(Path::new("")));
+                let parts: Vec<_> = full
+                    .components()
+                    .filter_map(|c| c.as_os_str().to_str())
+                    .collect();
+                return Ok(parts.join("/"));
             }
             cur = match cur.parent() {
                 Some(dir) if dir.starts_with(&self.root) => dir,
@@ -159,7 +177,15 @@ impl Vault {
         let dir = self.root.join(".trash");
         fs::create_dir_all(&dir)?;
         let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S%.3f");
-        let name = rel.replace('/', "__");
+        // Stay within the usual 255-byte file name limit: keep the end (name and extension).
+        let mut name = rel.replace('/', "__");
+        if name.len() > 200 {
+            let mut cut = name.len() - 200;
+            while !name.is_char_boundary(cut) {
+                cut += 1;
+            }
+            name.drain(..cut);
+        }
         let mut dst = dir.join(format!("{stamp}__{name}"));
         // Never replace an earlier copy (the same name deleted twice within a millisecond).
         let mut n = 1;
@@ -354,6 +380,32 @@ mod tests {
             .collect();
         kept.sort();
         assert_eq!(kept, ["one", "three", "two"]);
+    }
+
+    #[test]
+    fn deep_paths_can_be_trashed() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = Vault::open(dir.path()).unwrap();
+        let rel = format!("{0}/{0}/{0}.md", "ş".repeat(60));
+        v.write(&rel, b"x").unwrap();
+        v.trash(&rel).unwrap();
+        assert!(!v.exists(&rel));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_cannot_reach_hidden_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = Vault::open(dir.path()).unwrap();
+        fs::create_dir_all(v.root().join(".mindcrab")).unwrap();
+        fs::write(v.root().join(".mindcrab/token"), "t").unwrap();
+        std::os::unix::fs::symlink(v.root().join(".mindcrab"), v.root().join("db")).unwrap();
+        assert!(v.read("db/token").is_err());
+        assert!(v.write("db/new.md", b"x").is_err());
+        v.write("a/n.md", b"n").unwrap();
+        std::os::unix::fs::symlink(v.root().join("a"), v.root().join("b")).unwrap();
+        assert_eq!(v.real_rel("b/n.md").unwrap(), "a/n.md");
+        assert_eq!(v.real_rel("b/new/x.md").unwrap(), "a/new/x.md");
     }
 
     #[cfg(unix)]

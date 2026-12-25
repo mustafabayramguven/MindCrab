@@ -258,12 +258,14 @@ export function createDocs(ctx) {
     const coverUrl = cover ? (/^https:\/\//.test(cover) ? cover : (() => { const p = resolveName(cover.replace(/^\[\[|\]\]$/g, "")); return p ? "/api/file/" + encPath(p) : null; })()) : null;
     const tabs = tabNotes(note.path);
     head.classList.toggle("has-cover", !!coverUrl);
-    head.innerHTML = `${coverUrl ? `<div class="doc-cover" style="background-image:url('${esc(coverUrl).replace(/'/g, "%27")}')"><button type="button" class="btn tonal small" data-h="cover">${I("image")}${esc(t("head.changeCover"))}</button></div>` : ""}
+    head.innerHTML = `${coverUrl ? `<div class="doc-cover"><button type="button" class="btn tonal small" data-h="cover">${I("image")}${esc(t("head.changeCover"))}</button></div>` : ""}
       <div class="doc-meta">
         ${icon ? `<button type="button" class="doc-icon" data-h="icon" title="${esc(t("head.changeIcon"))}">${esc(icon)}</button>` : ""}
         <div class="doc-add">${icon ? "" : `<button type="button" class="btn text small" data-h="icon">${I("mood")}${esc(t("head.addIcon"))}</button>`}${coverUrl ? "" : `<button type="button" class="btn text small" data-h="cover">${I("image")}${esc(t("head.addCover"))}</button>`}</div>
       </div>
       ${tabs ? `<div class="doc-tabs" role="tablist">${[{ path: tabs.parent, main: true }, ...tabs.kids].map((n) => `<a class="doc-tab${n.path === note.path ? " on" : ""}" href="#/n/${encPath(n.path)}">${n.main ? I("home") : ""}${esc(n.main ? stem(n.path) : stem(n.path))}</a>`).join("")}<button type="button" class="doc-tab add" data-h="tab" title="${esc(t("head.addTab"))}">${I("add")}</button></div>` : ""}`;
+    // Through the CSSOM, so nothing in the address can end the url() or the attribute.
+    if (coverUrl) try { head.querySelector(".doc-cover").style.backgroundImage = `url(${JSON.stringify(new URL(coverUrl, location.href).href)})`; } catch {}
   }
 
   async function headClick(e) {

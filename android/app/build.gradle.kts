@@ -22,21 +22,14 @@ android {
     }
 
     signingConfigs {
-        // A stable key from repository secrets when present, so updates install over
-        // the previous version; otherwise the build machine's debug key.
+        // A stable key from repository secrets, so updates install over the previous version.
         create("release") {
             val ks = System.getenv("ANDROID_KEYSTORE_FILE")
-            if (ks != null && file(ks).exists()) {
+            if (ks != null) {
                 storeFile = file(ks)
                 storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
                 keyAlias = System.getenv("ANDROID_KEY_ALIAS")
                 keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
-            } else {
-                val debug = getByName("debug")
-                storeFile = debug.storeFile
-                storePassword = debug.storePassword
-                keyAlias = debug.keyAlias
-                keyPassword = debug.keyPassword
             }
         }
     }
@@ -44,7 +37,9 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("release")
+            // Without a key the release APK stays unsigned instead of quietly getting the
+            // public debug key; local testing uses assembleDebug.
+            signingConfig = signingConfigs.getByName("release").takeIf { it.storeFile != null }
         }
     }
 

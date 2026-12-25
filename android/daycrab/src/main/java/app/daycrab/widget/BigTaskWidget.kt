@@ -1,6 +1,7 @@
 package app.daycrab.widget
 
 import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -193,7 +194,10 @@ class BigTaskConfigActivity : ComponentActivity() {
         val wid = intent?.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
             ?: AppWidgetManager.INVALID_APPWIDGET_ID
         setResult(RESULT_CANCELED, Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, wid))
-        if (wid == AppWidgetManager.INVALID_APPWIDGET_ID) {
+        // Any app can open this screen: only for one of our own big-task widgets.
+        val ours = AppWidgetManager.getInstance(this).getAppWidgetInfo(wid)?.provider ==
+            ComponentName(this, BigTaskWidgetReceiver::class.java)
+        if (!ours) {
             finish()
             return
         }

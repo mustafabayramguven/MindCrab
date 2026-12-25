@@ -11,8 +11,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use crab_http::{
-    ApiError, ApiResult, AppLinks, BaseState, HttpConfig, Limiter, bearer, client_key, eq,
-    mount_api, too_many,
+    ApiResult, AppLinks, BaseState, HttpConfig, Limiter, bearer, client_key, eq, mount_api,
+    too_many,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -61,10 +61,7 @@ where
     F: FnOnce(&App) -> AResult<T> + Send + 'static,
 {
     let app = st.app.clone();
-    tokio::task::spawn_blocking(move || f(&app))
-        .await
-        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-        .map_err(ApiError::from)
+    crab_http::error::run_blocking(move || f(&app)).await
 }
 
 pub fn router<A: rust_embed::RustEmbed + Send + Sync + 'static>(st: Arc<Shared>) -> Router {
@@ -143,6 +140,7 @@ async fn mcp_info(State(st): St, headers: HeaderMap) -> Json<Value> {
         "url_with_token": format!("{base}/mcp/{}", st.cfg.mcp_token),
         "token": st.cfg.mcp_token,
         "read_only": st.cfg.mcp_read_only,
+        "profile": st.cfg.mcp_profile.as_str(),
         "separate_token": st.cfg.mcp_token != st.base.cfg.web_token,
     }))
 }
@@ -293,7 +291,13 @@ async fn mcp_dispatch(
         .to_lowercase();
     let client = sid_in
         .as_ref()
-        .and_then(|sid| st.sessions.lock().unwrap().get(sid).cloned())
+        .and_then(|sid| {
+            st.sessions
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(sid)
+                .cloned()
+        })
         .unwrap_or(fallback);
     let app = st.app.clone();
     let result = tokio::task::spawn_blocking(move || {
@@ -305,20 +309,24 @@ async fn mcp_dispatch(
     .await;
     let (out, client) = match result {
         Ok(r) => r,
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => return crab_http::internal(e).into_response(),
     };
 
     let mut new_sid = None;
     if is_init {
+        // The id only remembers the client's name; without one the session still works.
         let mut b = [0u8; 16];
-        let _ = getrandom::fill(&mut b);
-        let sid = hex::encode(b);
-        let mut map = st.sessions.lock().unwrap();
-        if map.len() > 2000 {
-            map.clear();
+        if getrandom::fill(&mut b).is_ok() {
+            let sid = hex::encode(b);
+            let mut map = st.sessions.lock().unwrap_or_else(|p| p.into_inner());
+            if map.len() >= 2000
+                && let Some(old) = map.keys().next().cloned()
+            {
+                map.remove(&old);
+            }
+            map.insert(sid.clone(), client);
+            new_sid = Some(sid);
         }
-        map.insert(sid.clone(), client);
-        new_sid = Some(sid);
     }
 
     let mut resp = match out {
@@ -343,7 +351,10 @@ async fn mcp_get() -> Response {
 
 fn end_session(st: &Shared, headers: &HeaderMap) -> Response {
     if let Some(sid) = headers.get("mcp-session-id").and_then(|h| h.to_str().ok()) {
-        st.sessions.lock().unwrap().remove(sid);
+        st.sessions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(sid);
     }
     StatusCode::OK.into_response()
 }
@@ -599,7 +610,9 @@ fn default_related() -> usize {
 
 async fn related(State(st): St, Query(q): Query<RelatedQ>) -> ApiResult<Json<Value>> {
     run(&st, move |app| {
-        Ok(Json(json!({"related": app.related(&q.path, q.limit)?})))
+        Ok(Json(
+            json!({"related": app.related(&q.path, q.limit.clamp(1, 100))?}),
+        ))
     })
     .await
 }
@@ -623,7 +636,7 @@ fn default_mode() -> String {
 async fn search(State(st): St, Query(q): Query<SearchQ>) -> ApiResult<Json<Value>> {
     run(&st, move |app| {
         Ok(Json(
-            serde_json::to_value(app.search(&q.q, q.limit, &q.mode)?).unwrap(),
+            serde_json::to_value(app.search(&q.q, q.limit.clamp(1, 200), &q.mode)?).unwrap(),
         ))
     })
     .await

@@ -73,6 +73,18 @@ export function toast(msg, ms = 2600) {
   el._t = setTimeout(() => (el.hidden = true), ms);
 }
 
+export const fail = (e) => toast(e?.message || "Error", 5000);
+export const decode = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
+
+/** The full app's dialogPrompt, on the browser's own dialogs. */
+export async function dialogPrompt({ title, text = "", label = "", value = "", input = true }) {
+  const q = [title, text, label].filter(Boolean).join("\n");
+  return input ? prompt(q, value)?.trim() || null : confirm(q) || null;
+}
+
+// A failed request nobody handled is still shown.
+addEventListener("unhandledrejection", (e) => fail(e.reason));
+
 const APP_META = {
   mindcrab: { label: "MindCrab", icon: "edit_note" },
   intcrab: { label: "IntCrab", icon: "smart_toy" },
@@ -81,9 +93,11 @@ const APP_META = {
   docscrab: { label: "DocsCrab", icon: "description" },
 };
 
+const webUrl = (u) => { try { return /^https?:$/.test(new URL(u, location.href).protocol); } catch { return false; } };
+
 export function renderSwitcher(container, apps = {}, current = "") {
   if (!container) return;
-  const entries = Object.entries(apps).filter(([, url]) => Boolean(url));
+  const entries = Object.entries(apps).filter(([, url]) => url && webUrl(url));
   if (!entries.length) {
     container.hidden = true;
     return;

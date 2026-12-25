@@ -5,13 +5,13 @@
 //! mount the very same handlers.
 
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use crab_collab::docs::DocsExt;
-use crab_core::AppError;
+use crab_core::{AppError, Vault};
 use crab_http::{ApiError, ApiResult, Host, run};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -504,6 +504,11 @@ async fn share_page<S: Host>(State(st): State<Arc<S>>, Path(token): Path<String>
                 header::REFERRER_POLICY,
                 HeaderValue::from_static("no-referrer"),
             );
+            h.insert(
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            );
+            h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
             h.insert("x-robots-tag", HeaderValue::from_static("noindex"));
             h.insert(
                 header::CACHE_CONTROL,
@@ -519,60 +524,29 @@ async fn share_page<S: Host>(State(st): State<Arc<S>>, Path(token): Path<String>
 async fn share_file<S: Host>(
     State(st): State<Arc<S>>,
     Path((token, path)): Path<(String, String)>,
+    headers: HeaderMap,
 ) -> Response {
-    let p = path.clone();
     let res = run(st.core(), move |app| {
-        let (_, _, html) = app.shared_note(&token)?;
-        let enc = crab_core::render::url_encode(&p);
-        if !html.contains(&format!("/api/file/{enc}"))
-            && !html.contains(&format!("/api/artifact/{enc}"))
+        let p = Vault::clean(&path).map_err(|_| AppError::NotFound("not found".into()))?;
+        let lower = p.to_lowercase();
+        // Notes and boards are never handed out as files, whatever the page links to.
+        if lower.ends_with(".md")
+            || lower.ends_with(".canvas")
+            || !app.shared_files(&token)?.contains(&p)
         {
             return Err(AppError::NotFound("not found".into()));
         }
-        app.read_file(&p)
+        let html = lower.ends_with(".html") || lower.ends_with(".htm");
+        let page = html.then(|| app.read_file(&p)).transpose()?;
+        Ok((p, page))
     })
     .await;
-    match res {
-        Ok(bytes) => {
-            let lower = path.to_lowercase();
-            if lower.ends_with(".html") || lower.ends_with(".htm") {
-                return sandboxed(bytes);
-            }
-            let mime = mime_guess::from_path(&path).first_or_octet_stream();
-            let safe = mime.type_() == mime_guess::mime::IMAGE && mime.subtype() != "svg"
-                || mime.type_() == mime_guess::mime::VIDEO
-                || mime.type_() == mime_guess::mime::AUDIO
-                || mime == mime_guess::mime::APPLICATION_PDF;
-            let ct = if safe {
-                mime.essence_str().to_string()
-            } else {
-                "application/octet-stream".into()
-            };
-            let mut r = Response::new(axum::body::Body::from(bytes));
-            let h = r.headers_mut();
-            h.insert(
-                header::CONTENT_TYPE,
-                HeaderValue::from_str(&ct)
-                    .unwrap_or(HeaderValue::from_static("application/octet-stream")),
-            );
-            h.insert(
-                "x-content-type-options",
-                HeaderValue::from_static("nosniff"),
-            );
-            h.insert(
-                header::CONTENT_SECURITY_POLICY,
-                HeaderValue::from_static("sandbox; default-src 'none'"),
-            );
-            if !safe {
-                h.insert(
-                    header::CONTENT_DISPOSITION,
-                    HeaderValue::from_static("attachment"),
-                );
-            }
-            r
-        }
-        Err(_) => not_found_page(),
-    }
+    let served = match res {
+        Ok((_, Some(page))) => Ok(sandboxed(page)),
+        Ok((p, None)) => crab_http::files::serve_file(st.core(), p, &headers).await,
+        Err(e) => Err(e),
+    };
+    served.unwrap_or_else(|_| not_found_page())
 }
 
 // ------------------------------------------------------------------ export

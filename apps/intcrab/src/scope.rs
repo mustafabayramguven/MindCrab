@@ -19,6 +19,11 @@ pub struct Ignore {
 }
 
 impl Ignore {
+    /// Hides everything: used while the rules exist but cannot be read.
+    pub fn everything() -> Self {
+        Self::parse("*")
+    }
+
     pub fn parse(text: &str) -> Self {
         let mut rules = Vec::new();
         for line in text.lines() {
@@ -66,7 +71,10 @@ fn glob_to_regex(pat: &str) -> Option<Regex> {
                 i += 1;
                 if chars.get(i + 1) == Some(&'/') {
                     i += 1;
-                    re.push_str("/?");
+                    re.push('/');
+                    // `**/` stands for whole folders (or none), never part of a name.
+                    let at = re.len() - 3;
+                    re.replace_range(at.., "(?:.*/)?");
                 }
             }
             '*' => re.push_str("[^/]*"),
@@ -209,6 +217,12 @@ mod tests {
         assert!(!ig.matches("Alt/Kök.md"));
         assert!(!ig.matches("ÖzelOlmayan/a.md"));
         assert!(!ig.matches("Notlar/a.md"));
+        let ig = Ignore::parse("a/**/b.md\n**/gizli.md\n");
+        assert!(ig.matches("a/b.md") && ig.matches("a/x/y/b.md"));
+        assert!(!ig.matches("a/xb.md"), "`**/` ends at a folder");
+        assert!(ig.matches("gizli.md") && ig.matches("x/gizli.md"));
+        assert!(!ig.matches("x/pekgizli.md"));
+        assert!(Ignore::everything().matches("x/y.md"));
     }
 
     #[test]

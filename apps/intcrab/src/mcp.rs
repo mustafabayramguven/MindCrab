@@ -551,7 +551,7 @@ fn hidden(p: &str) -> AppError {
 /// Resolves a note the AI may read (hidden notes look like missing ones).
 fn readable(app: &App, v: &AiView, name: &str) -> AResult<String> {
     let p = app.find_note(name).map_err(|_| hidden(name))?;
-    if v.can_read(&p) {
+    if v.can_open(&p) {
         Ok(p)
     } else {
         Err(hidden(name))
@@ -566,28 +566,34 @@ fn bad_path(e: anyhow::Error) -> AppError {
 fn writable(app: &App, v: &AiView, path: &str) -> AResult<String> {
     let p = match app.find_note(path) {
         Ok(p) => p,
-        Err(_) => Vault::clean_note(path).map_err(bad_path)?,
+        Err(_) => {
+            // The write looks the cleaned path up again, which may find a note the raw
+            // one did not (`./A/b` → `X/A/b.md`): check the note it will really reach.
+            let clean = Vault::clean_note(path).map_err(bad_path)?;
+            app.find_note(&clean).unwrap_or(clean)
+        }
     };
-    check_writable(app, v, &p, path)?;
+    check_writable(v, &p, path)?;
     Ok(p)
 }
 
 /// Like [`writable`] for a path that is used as given, without a lookup by
 /// name — normalised exactly as the write itself will do it (`Vault::clean_note`).
-fn writable_exact(app: &App, v: &AiView, path: &str) -> AResult<String> {
+fn writable_exact(v: &AiView, path: &str) -> AResult<String> {
     let p = Vault::clean_note(path).map_err(bad_path)?;
-    check_writable(app, v, &p, path)?;
+    check_writable(v, &p, path)?;
     Ok(p)
 }
 
 /// `p` is a clean note path; `asked` is what the AI passed.
-fn check_writable(app: &App, v: &AiView, p: &str, asked: &str) -> AResult<()> {
-    if !v.can_read(p) && app.vault.exists(p) {
-        return Err(hidden(asked));
+fn check_writable(v: &AiView, p: &str, asked: &str) -> AResult<()> {
+    if v.can_change(p) {
+        return Ok(());
     }
-    if !v.can_write(p) {
+    // The answer must not tell whether a note out of reach exists, or where it is.
+    if v.scope.read_only || !v.scope.folder_allowed(p) {
         return Err(AppError::BadRequest(format!(
-            "this connection may not change '{p}' (read-only or outside its folders: {})",
+            "this connection may not change '{asked}' (read-only or outside its folders: {})",
             if v.scope.folders.is_empty() {
                 "whole vault".to_string()
             } else {
@@ -595,7 +601,7 @@ fn check_writable(app: &App, v: &AiView, p: &str, asked: &str) -> AResult<()> {
             }
         )));
     }
-    Ok(())
+    Err(hidden(asked))
 }
 
 /// A revision the AI may see: its note is visible to this connection and
@@ -670,7 +676,7 @@ pub fn call_tool(app: &App, session: &Session, name: &str, a: &Value) -> Result<
             match app
                 .read_note("MEMORY.md")
                 .ok()
-                .filter(|_| v.can_read("MEMORY.md"))
+                .filter(|_| v.can_open("MEMORY.md"))
             {
                 Some(n) => {
                     let _ = writeln!(
@@ -1038,7 +1044,7 @@ pub fn call_tool(app: &App, session: &Session, name: &str, a: &Value) -> Result<
                 let path = app
                     .find_note(raw)
                     .or_else(|_| Vault::clean_note(raw).map_err(bad_path))?;
-                if !v.can_read(&path) {
+                if !v.can_open(&path) {
                     return Err(hidden(raw));
                 }
                 // Private versions (and what came before them) are left out.
@@ -1070,7 +1076,7 @@ pub fn call_tool(app: &App, session: &Session, name: &str, a: &Value) -> Result<
                     if session.scope.read_only {
                         return Err(AppError::BadRequest("this connection is read-only".into()));
                     }
-                    writable(app, &v, &path)?;
+                    writable_exact(&v, &path)?;
                     let path = app.ensure_period(period, s(a, "date"), &src)?;
                     let time = chrono::Local::now().format("%H:%M");
                     let text = if text.trim_start().starts_with(['-', '#', '>', '*']) {
@@ -1082,7 +1088,7 @@ pub fn call_tool(app: &App, session: &Session, name: &str, a: &Value) -> Result<
                     let _ = writeln!(out, "Appended to {} (hash {}).", r.path, r.hash);
                 }
                 None => {
-                    if !v.can_read(&path) {
+                    if !v.can_open(&path) {
                         return Err(hidden(&path));
                     }
                     match app.read_note(&path) {
@@ -1162,7 +1168,9 @@ pub fn call_tool(app: &App, session: &Session, name: &str, a: &Value) -> Result<
                 checkpoint: a
                     .get("checkpoint")
                     .and_then(crate::memory::Checkpoint::from_json),
-                archive: s(a, "archive").map(String::from),
+                archive: s(a, "archive")
+                    .filter(|x| !x.trim().is_empty())
+                    .map(String::from),
                 person: s(a, "person").map(String::from),
                 source: src.clone(),
             };
@@ -1170,7 +1178,7 @@ pub fn call_tool(app: &App, session: &Session, name: &str, a: &Value) -> Result<
             // turns `/` into `-` and drops leading dots). Archiving checks the
             // note of the fact it archives.
             if input.archive.is_none() {
-                writable_exact(app, &v, &app.memory_target_path(&input))?;
+                writable_exact(&v, &app.memory_target_path(&input))?;
             }
             let o = app.remember_record(&input, Some(&v), session.scope.profile, false)?;
             out.push_str(&o.to_json());
@@ -1212,7 +1220,7 @@ pub fn call_tool(app: &App, session: &Session, name: &str, a: &Value) -> Result<
             let target = match s(a, "path") {
                 Some(p) => Some(writable(app, &v, p)?),
                 None => {
-                    writable(app, &v, &app.daily_path(None)?)?;
+                    writable_exact(&v, &app.daily_path(None)?)?;
                     None
                 }
             };
@@ -1263,32 +1271,39 @@ pub fn call_tool(app: &App, session: &Session, name: &str, a: &Value) -> Result<
                 .ok()
                 .filter(|f| app.vault.abs(f).is_dir());
             if let Some(f) = folder {
-                if !v.can_read(&format!("{f}/x.md")) {
+                if !v.can_open(&format!("{f}/x.md")) {
                     return Err(hidden(from_raw));
                 }
                 // Check the destination as rename_folder will normalise it.
                 let to = Vault::clean(to_raw).map_err(bad_path)?;
                 let prefix = format!("{f}/");
-                let inside: Vec<_> = app.idx().list(Some(&f), false, 1_000_000)?;
+                // Notes and every other file (PDFs, HTML) that would move along.
+                let mut inside: Vec<String> = {
+                    let idx = app.idx();
+                    let notes = idx.list(Some(&f), false, 1_000_000)?;
+                    let files = idx.all_file_paths()?;
+                    notes.into_iter().map(|m| m.path).chain(files).collect()
+                };
+                inside.retain(|p| p.starts_with(&prefix));
                 // Every moved note must be writable where it is and where it lands.
                 let lands_ok = |p: &str| {
                     p.strip_prefix(&prefix)
                         .is_none_or(|rest| v.can_write(&format!("{to}/{rest}")))
                 };
-                if !v.can_write(&format!("{prefix}x.md"))
-                    || !v.can_write(&format!("{to}/x.md"))
-                    || inside
-                        .iter()
-                        .any(|m| !v.can_write(&m.path) || !lands_ok(&m.path))
+                if !v.can_change(&format!("{prefix}x.md"))
+                    || !v.can_change(&format!("{to}/x.md"))
+                    || inside.iter().any(|p| !v.can_change(p) || !lands_ok(p))
                 {
                     return Err(AppError::BadRequest(
                         "this connection may not move that folder".into(),
                     ));
                 }
-                let (to, moved, n) = app.rename_folder(&f, &to, &src)?;
+                // Links in notes this connection can't see are kept working too, but how
+                // many there are is not its business.
+                let (to, moved, _) = app.rename_folder(&f, &to, &src)?;
                 let _ = write!(
                     out,
-                    "Moved folder {f} → {to} ({moved} files); updated links in {n} note(s)."
+                    "Moved folder {f} → {to} ({moved} files); links to them were updated."
                 );
             } else {
                 let from = writable(app, &v, from_raw)?;
@@ -1297,9 +1312,9 @@ pub fn call_tool(app: &App, session: &Session, name: &str, a: &Value) -> Result<
                 }
                 // rename_note uses the destination as given (no lookup by name),
                 // so check exactly that path.
-                let to = writable_exact(app, &v, to_raw)?;
-                let (to, n) = app.rename_note(&from, &to, &src)?;
-                let _ = write!(out, "Moved {from} → {to}; updated links in {n} note(s).");
+                let to = writable_exact(&v, to_raw)?;
+                let (to, _) = app.rename_note(&from, &to, &src)?;
+                let _ = write!(out, "Moved {from} → {to}; links to it were updated.");
             }
         }
         "delete_note" => {
@@ -1320,7 +1335,7 @@ pub fn call_tool(app: &App, session: &Session, name: &str, a: &Value) -> Result<
                 .ok_or_else(|| AppError::BadRequest("missing argument: revision_id".into()))?;
             let (p, _) = visible_revision(app, &v, id)?;
             // The revision is written back to its own path; no lookup by name.
-            writable_exact(app, &v, &p)?;
+            writable_exact(&v, &p)?;
             let r = app.restore_revision(id, &src)?;
             let _ = write!(
                 out,
@@ -1432,7 +1447,7 @@ pub fn call_tool(app: &App, session: &Session, name: &str, a: &Value) -> Result<
                     if !v.can_read(&root.path) {
                         return Err(AppError::NotFound(format!("comment {id} not found")));
                     }
-                    check_writable(app, &v, &root.path, &root.path)?;
+                    check_writable(&v, &root.path, &root.path)?;
                     app.add_comment("", Some(id), "", "", "", req(a, "body")?, &src)?
                 }
                 None => {
@@ -1459,7 +1474,7 @@ pub fn call_tool(app: &App, session: &Session, name: &str, a: &Value) -> Result<
                 .comment(id)?
                 .filter(|c| v.can_read(&c.path))
                 .ok_or_else(|| AppError::NotFound(format!("comment {id} not found")))?;
-            check_writable(app, &v, &c.path, &c.path)?;
+            check_writable(&v, &c.path, &c.path)?;
             let on = a["resolved"].as_bool().unwrap_or(true);
             app.resolve_comment(id, on, &src)?;
             let _ = write!(
@@ -1491,7 +1506,7 @@ pub fn call_tool(app: &App, session: &Session, name: &str, a: &Value) -> Result<
                 hp.push_str(".html");
             }
             let hp = Vault::clean(&hp).map_err(bad_path)?;
-            check_writable(app, &v, &hp, asked)?;
+            check_writable(&v, &hp, asked)?;
             let p = app.write_artifact(&hp, req(a, "html")?, &src)?;
             let _ = write!(out, "Saved {p}.");
             if let Some(note) = s(a, "embed_in") {
@@ -1702,6 +1717,130 @@ mod tests {
         )
         .unwrap();
         assert_eq!(r["error"]["code"], -32601);
+    }
+
+    fn limited(folders: &[&str]) -> Session {
+        let mut sc = Scope::full("dar", false, false);
+        sc.folders = folders.iter().map(|f| f.to_string()).collect();
+        Session::new(sc, true)
+    }
+
+    #[test]
+    fn blank_archive_does_not_skip_the_folder_check() {
+        let (_d, app, _) = setup(false);
+        let mut s = limited(&["Sosyal"]);
+        for extra in [json!({"topic": "Sızan"}), json!({"person": "Ali"})] {
+            let mut a = json!({"fact": "x y z", "archive": " "});
+            a.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let (t, e) = call(&app, &mut s, "remember", a);
+            assert!(e, "{t}");
+        }
+        assert!(!app.vault.exists("Memory/Sızan.md"));
+        assert!(!app.vault.exists("Memory/People/Ali.md"));
+        // The write itself refuses too, and never makes a dotfile.
+        let mut full = Session::new(Scope::full("tam", false, false), true);
+        let (t, e) = call(
+            &app,
+            &mut full,
+            "remember",
+            json!({"fact": "x y z", "topic": ".."}),
+        );
+        assert!(e, "{t}");
+        assert!(!app.vault.root().join("Memory/.md").exists());
+    }
+
+    #[test]
+    fn a_lookalike_journal_does_not_open_the_real_one() {
+        let (_d, app, _) = setup(false);
+        let mut s = limited(&["Work"]);
+        let daily = app.daily_path(None).unwrap();
+        app.write_note(&format!("Work/{daily}"), "# x\n", None, "seed")
+            .unwrap();
+        let (t, e) = call(&app, &mut s, "daily_note", json!({"append": "sızıntı"}));
+        assert!(e, "{t}");
+        let (t, e) = call(&app, &mut s, "add_task", json!({"text": "sızıntı"}));
+        assert!(e, "{t}");
+        assert!(!app.vault.exists(&daily));
+    }
+
+    #[test]
+    fn writes_reach_only_the_note_that_was_checked() {
+        let (_d, app, _) = setup(false);
+        app.write_note("Gizli/A/b.md", "sır\n", None, "seed")
+            .unwrap();
+        let mut s = limited(&["A"]);
+        let (t, _) = call(
+            &app,
+            &mut s,
+            "append_to_note",
+            json!({"path": "A/./b", "text": "dokundum"}),
+        );
+        assert_eq!(app.vault.read("Gizli/A/b.md").unwrap(), "sır\n", "{t}");
+    }
+
+    #[test]
+    fn refusals_do_not_tell_what_exists() {
+        let (_d, app, _) = setup(false);
+        app.write_note("Özel/var.md", "x", None, "seed").unwrap();
+        app.write_note("Başka/var2.md", "x", None, "seed").unwrap();
+        app.set_ai_ignore("Özel/\n").unwrap();
+        let mut full = Session::new(Scope::full("tam", false, false), true);
+        let mut dar = limited(&["Work"]);
+        for (wide, a, b) in [
+            (true, "Özel/var.md", "Özel/yok.md"),
+            (false, "Başka/var2.md", "Başka/yok2.md"),
+            (false, "var2", "yok2"),
+        ] {
+            let s = if wide { &mut full } else { &mut dar };
+            let mut ask = |p: &str| {
+                let (t, e) = call(&app, s, "append_to_note", json!({"path": p, "text": "t"}));
+                assert!(e, "{t}");
+                t.replace(p, "P")
+            };
+            assert_eq!(ask(a), ask(b));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fresh_flags_and_symlinks_are_respected() {
+        let (_d, app, mut s) = setup(false);
+        app.write_note("Gizli/n.md", "sır", None, "seed").unwrap();
+        app.write_note("Yeni.md", "açık", None, "seed").unwrap();
+        app.set_ai_ignore("Gizli/\n").unwrap();
+        std::os::unix::fs::symlink(
+            app.vault.root().join("Gizli"),
+            app.vault.root().join("Açık"),
+        )
+        .unwrap();
+        // Marked private on disk; the index has not seen it.
+        std::fs::write(app.vault.root().join("Yeni.md"), "---\nai: false\n---\nsır").unwrap();
+        for p in ["Açık/n.md", "Yeni.md"] {
+            let (t, e) = call(&app, &mut s, "read_note", json!({"path": p}));
+            assert!(e && !t.contains("sır"), "{t}");
+            let (t, e) = call(
+                &app,
+                &mut s,
+                "write_note",
+                json!({"path": p, "content": "ezildi"}),
+            );
+            assert!(e, "{t}");
+        }
+        assert_eq!(app.vault.read("Gizli/n.md").unwrap(), "sır");
+    }
+
+    #[test]
+    fn folder_moves_check_every_file() {
+        let (_d, app, mut s) = setup(false);
+        app.write_note("K/a.md", "x", None, "seed").unwrap();
+        app.vault.write("K/gizli.pdf", b"pdf").unwrap();
+        app.full_sync().unwrap();
+        app.set_ai_ignore("*.pdf\n").unwrap();
+        let (t, e) = call(&app, &mut s, "move_note", json!({"from": "K", "to": "L"}));
+        assert!(e, "{t}");
+        assert!(app.vault.exists("K/gizli.pdf"));
     }
 
     #[test]
@@ -2064,7 +2203,7 @@ mod tests {
             "remember",
             json!({"fact":"x","topic":"Gizli/Konu"}),
         );
-        assert!(e && t.contains("may not change"), "{t}");
+        assert!(e, "{t}");
         assert!(!app.vault.exists("Memory/Gizli-Konu.md"));
         let (t, e) = call(
             &app,

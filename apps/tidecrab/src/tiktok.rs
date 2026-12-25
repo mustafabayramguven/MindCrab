@@ -124,7 +124,8 @@ pub fn fetch(h: &Http, token: &str, max: usize) -> Result<Snapshot> {
     let mut videos = Vec::new();
     let mut cursor: Option<i64> = None;
     let mut views_sum = 0u64;
-    loop {
+    // 20 a page: 50 pages cover the 1000-item maximum; more means a loop.
+    for _ in 0..60 {
         let mut body = json!({"max_count": 20});
         if let Some(c) = cursor {
             body["cursor"] = json!(c);

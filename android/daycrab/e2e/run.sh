@@ -13,7 +13,8 @@ step() { echo "::group::$*"; }
 end() { echo "::endgroup::"; }
 shot() { sleep "${2:-1.5}"; adb exec-out screencap -p > "$OUT/$1.png"; echo "shot $1"; }
 ui() { python3 "$HERE/ui.py" "$@" || { echo "::warning::ui $* failed"; fails=$((fails+1)); }; }
-check() { if eval "$2"; then echo "OK: $1"; else echo "::error::FAILED: $1"; fails=$((fails+1)); fi; }
+check() { local what="$1"; shift; if "$@"; then echo "OK: $what"; else echo "::error::FAILED: $what"; fails=$((fails+1)); fi; }
+no_crash() { ! grep -q 'FATAL EXCEPTION' "$OUT/logcat.txt"; }
 
 step install
 adb shell settings put global window_animation_scale 1
@@ -26,7 +27,9 @@ adb logcat -c
 end
 
 step setup
-adb shell am start -W -n app.daycrab/.e2e.E2eSetupActivity --es url http://10.0.2.2:3436 --es token e2e-token-0123456789
+# The app takes plain http only from the device itself.
+adb reverse tcp:3436 tcp:3436
+adb shell am start -W -n app.daycrab/.e2e.E2eSetupActivity --es url http://127.0.0.1:3436 --es token e2e-token-0123456789
 ok=0
 for i in $(seq 1 40); do
   if adb logcat -d -s DayCrabE2E | grep -q "E2E setup ok"; then ok=1; break; fi
@@ -34,7 +37,7 @@ for i in $(seq 1 40); do
   sleep 1
 done
 adb logcat -d -s DayCrabE2E | tail -5
-check "connects and syncs" "[ $ok = 1 ]"
+check "connects and syncs" [ "$ok" = 1 ]
 end
 
 step app
@@ -92,15 +95,15 @@ end
 step server
 sleep 8   # flush runs 3 s after a change
 grep -rn "Su faturası\|Bulgular\|ders calis" "$VAULT" || true
-check "app tick reached the server" "grep -q -- '- \[x\] 18:00 - 19:30 Spor salonu' '$VAULT/Journal/$(date +%F).md'"
-check "widget tick reached the server" "grep -rq -- '- \[x\] .*ders calis' '$VAULT/Journal'"
-check "big task subtask tick reached the server" "grep -q -- '- \[x\] Bulgular' '$VAULT/Projects/Tez.md'"
-check "quick add reached the server" "grep -rq 'ders calis' '$VAULT/Journal'"
-check "habit +1 reached the server" "grep -q \"log $(date +%F) su +1\" '$VAULT/DayCrab/Habits.md'"
+check "app tick reached the server" grep -q -- '- \[x\] 18:00 - 19:30 Spor salonu' "$VAULT/Journal/$(date +%F).md"
+check "widget tick reached the server" grep -rq -- '- \[x\] .*ders calis' "$VAULT/Journal"
+check "big task subtask tick reached the server" grep -q -- '- \[x\] Bulgular' "$VAULT/Projects/Tez.md"
+check "quick add reached the server" grep -rq 'ders calis' "$VAULT/Journal"
+check "habit +1 reached the server" grep -q "log $(date +%F) su +1" "$VAULT/DayCrab/Habits.md"
 end
 
 adb logcat -d | grep -E "DayCrab|AndroidRuntime|FATAL" | tail -200 > "$OUT/logcat.txt" || true
-check "no crash" "! grep -q 'FATAL EXCEPTION' '$OUT/logcat.txt'"
+check "no crash" no_crash
 # Small copies of the screenshots in the log, so they can be read without the artifact.
 python3 -m pip install -q pillow >/dev/null 2>&1 || true
 python3 - "$OUT" <<'PY' || true

@@ -8,7 +8,6 @@ description = "Self-hosted Markdown notebook and AI memory with an MCP server: e
 [dependencies]
 anyhow = { workspace = true }
 axum = { workspace = true }
-axum-extra = { workspace = true }
 canvascrab = { path = "../canvascrab" }
 chrono = { workspace = true }
 clap = { workspace = true }
@@ -18,22 +17,13 @@ crab-formats = { path = "../../crates/crab-formats" }
 crab-http = { path = "../../crates/crab-http" }
 crab-tasks = { path = "../../crates/crab-tasks" }
 docscrab = { path = "../docscrab" }
-futures-util = { workspace = true }
-getrandom = { workspace = true }
 hex = { workspace = true }
 intcrab = { path = "../intcrab" }
-mime_guess = { workspace = true }
 rust-embed = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
-subtle = { workspace = true }
-tokio = { workspace = true }
-tokio-util = { workspace = true }
 tower-http = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
-ureq = { workspace = true }
 
-[dev-dependencies]
-tempfile = { workspace = true }

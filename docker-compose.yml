@@ -12,7 +12,7 @@ services:
     environment:
       TZ: Europe/Istanbul
       # Login token for the web UI / REST API. Leave empty to auto-generate one
-      # (printed in `docker logs mindcrab` and saved in vault/.mindcrab/mindcrab_token).
+      # (`docker compose exec mindcrab crab-app token` prints it).
       MINDCRAB_TOKEN: ${MINDCRAB_TOKEN:-}
       # Optional separate token for AI clients (MCP) so you can revoke them independently.
       MINDCRAB_MCP_TOKEN: ${MINDCRAB_MCP_TOKEN:-}

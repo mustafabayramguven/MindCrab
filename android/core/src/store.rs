@@ -108,7 +108,14 @@ impl Store {
             fs::create_dir_all(parent)?;
         }
         let tmp = path.with_extension("tmp~");
-        fs::write(&tmp, bytes)?;
+        // Only this app may read it, whatever the folder allows: the token is in here too.
+        // A leftover file would keep its own mode, so it goes first.
+        let _ = fs::remove_file(&tmp);
+        let mut o = fs::OpenOptions::new();
+        o.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+        std::io::Write::write_all(&mut o.open(&tmp)?, bytes)?;
         fs::rename(&tmp, path)?;
         Ok(())
     }
@@ -182,6 +189,18 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_token_file_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let s = Store::open(&d.path().to_string_lossy()).unwrap();
+        fs::write(d.path().join("config.tmp~"), "old").unwrap();
+        s.save_config(&Config::default()).unwrap();
+        let m = fs::metadata(d.path().join("config.json")).unwrap();
+        assert_eq!(m.permissions().mode() & 0o777, 0o600);
+    }
 
     #[test]
     fn rejects_unsafe_paths() {

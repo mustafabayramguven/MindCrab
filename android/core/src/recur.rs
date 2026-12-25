@@ -34,8 +34,14 @@ pub struct Rule {
     pub when_done: bool,
 }
 
+/// Longest interval understood; with [`date`]'s years it keeps every step in range.
+const MAX_EVERY: u32 = 3650;
+
 pub fn date(s: &str) -> Option<NaiveDate> {
-    NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()
+    NaiveDate::parse_from_str(s, "%Y-%m-%d")
+        .ok()
+        // chrono also takes years like 262142, where the next step would overflow.
+        .filter(|d| (1..=9999).contains(&d.year()))
 }
 
 pub fn fmt(d: NaiveDate) -> String {
@@ -71,6 +77,9 @@ pub fn parse(rule: &str) -> Option<Rule> {
     }
     let mut every = 1;
     if let Some(n) = words.peek().and_then(|w| w.parse::<u32>().ok()) {
+        if n > MAX_EVERY {
+            return None;
+        }
         every = n.max(1);
         words.next();
     }
@@ -232,7 +241,8 @@ pub fn next_due(rule_text: &str, due: Option<&str>, today: &str) -> Option<Strin
         n = next(&rule, n);
         guard += 1;
     }
-    Some(fmt(n))
+    // Past year 9999 the date would no longer be read back.
+    (n.year() <= 9999).then(|| fmt(n))
 }
 
 #[cfg(test)]
@@ -261,6 +271,28 @@ mod tests {
         assert_eq!(next(&r, d("2026-12-24")), d("2026-12-29"));
         let r = parse("every month on the 31st").unwrap();
         assert_eq!(next(&r, d("2027-01-31")), d("2027-02-28"));
+    }
+
+    #[test]
+    fn huge_intervals_and_years_do_not_panic() {
+        for unit in ["days", "weeks", "months", "years"] {
+            for n in ["4294967295", "3651", "99999999999999"] {
+                assert_eq!(
+                    next_due(&format!("every {n} {unit}"), None, "2026-12-20"),
+                    None
+                );
+            }
+            let _ = next_due(
+                &format!("every 3650 {unit}"),
+                Some("9999-12-31"),
+                "2026-12-20",
+            );
+        }
+        assert_eq!(date("+262142-12-31"), None);
+        assert_eq!(
+            next_due("every day", Some("+262142-12-31"), "2026-12-20").as_deref(),
+            Some("2026-12-21")
+        );
     }
 
     #[test]

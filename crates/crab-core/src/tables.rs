@@ -21,6 +21,9 @@ pub const TYPES: &[&str] = &[
     "text", "number", "select", "multi", "checkbox", "date", "rating", "url", "person",
 ];
 
+/// Most stars a rating column can have.
+const MAX_RATING: i64 = 20;
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Table {
     /// Position among the tables of the note (0-based).
@@ -61,7 +64,9 @@ fn is_delim(line: &str) -> bool {
         })
 }
 
-/// Splits a table row into cells; `\|` stays inside a cell (and is kept escaped).
+/// Splits a table row into cells; `\|` stays inside a cell (and is kept escaped). As in
+/// GitHub Markdown a bare `|` always ends the cell, also between backticks: one stray
+/// backtick in a title would otherwise swallow the columns after it.
 pub fn split_row(line: &str) -> Vec<String> {
     let mut t = line.trim();
     if let Some(s) = t.strip_prefix('|') {
@@ -73,18 +78,13 @@ pub fn split_row(line: &str) -> Vec<String> {
     let mut cells = Vec::new();
     let mut cur = String::new();
     let mut chars = t.chars().peekable();
-    let mut in_code = false;
     while let Some(c) = chars.next() {
         match c {
             '\\' if chars.peek() == Some(&'|') => {
                 cur.push_str("\\|");
                 chars.next();
             }
-            '`' => {
-                in_code = !in_code;
-                cur.push(c);
-            }
-            '|' if !in_code => {
+            '|' => {
                 cells.push(cur.trim().to_string());
                 cur.clear();
             }
@@ -198,7 +198,16 @@ impl Table {
     pub fn col_type(&self, col: &str) -> &str {
         self.schema["columns"][col]["type"]
             .as_str()
+            .filter(|t| TYPES.contains(t))
             .unwrap_or("text")
+    }
+
+    /// Highest value of a rating column.
+    fn rating_max(&self, col: &str) -> i64 {
+        self.schema["columns"][col]["max"]
+            .as_i64()
+            .unwrap_or(5)
+            .clamp(1, MAX_RATING)
     }
 
     fn col_index(&self, col: &str) -> Result<usize, String> {
@@ -267,8 +276,9 @@ impl Table {
                     c = json!({});
                 }
                 c["name"] = json!(h);
-                if c.get("type").is_none() {
-                    c["type"] = json!("text");
+                c["type"] = json!(self.col_type(h));
+                if c.get("max").is_some() {
+                    c["max"] = json!(self.rating_max(h));
                 }
                 c
             })
@@ -318,7 +328,9 @@ impl Table {
                 s.trim()
                     .replace(',', ".")
                     .parse::<f64>()
-                    .map_err(|_| format!("{col}: '{s}' is not a number"))?;
+                    .ok()
+                    .filter(|n| n.is_finite())
+                    .ok_or_else(|| format!("{col}: '{s}' is not a number"))?;
                 s.trim().to_string()
             }
             "rating" => {
@@ -331,8 +343,7 @@ impl Table {
                         .or_else(|| Some(t.matches('★').count() as i64))
                         .unwrap_or(0)
                 };
-                let max = self.schema["columns"][col]["max"].as_i64().unwrap_or(5);
-                n.clamp(0, max).to_string()
+                n.clamp(0, self.rating_max(col)).to_string()
             }
             "date" if !s.trim().is_empty() => {
                 let t = s.trim();
@@ -728,6 +739,21 @@ mod tests {
     use super::*;
 
     const NOTE: &str = "# Videos\n\n<!-- mindcrab-table {\"id\":\"v\",\"columns\":{\"Status\":{\"type\":\"select\",\"options\":[{\"name\":\"Idea\",\"color\":\"gray\"},{\"name\":\"Live\",\"color\":\"green\"}]},\"Done\":{\"type\":\"checkbox\"}}} -->\n| Video | Status | Done |\n|---|---|---|\n| SCP-173 | Live | [x] |\n| a \\| b | Idea | [ ] |\n\nafter\n\n```\n| not | table |\n|---|---|\n```\n";
+
+    #[test]
+    fn a_stray_backtick_keeps_the_columns() {
+        let t = &find("| Ad | Link |\n| --- | --- |\n| it`s | https://x |\n")[0];
+        assert_eq!(t.rows[0], ["it`s", "https://x"]);
+        let mut t = Table::new(None, &json!(["Ad", "Link"]), &json!([["a`b|c", "u"]])).unwrap();
+        let again = &find(&t.to_markdown())[0];
+        assert_eq!(again.rows, t.rows);
+        assert_eq!(again.typed("Ad", &again.rows[0][0]), "a`b|c");
+        t.schema = json!({"columns": {"Ad": {"type": "x\"><img>"}, "Link": {"type": "rating", "max": -3}}});
+        let j = t.to_json();
+        assert_eq!(j["columns"][0]["type"], "text");
+        assert_eq!(j["columns"][1]["max"], 1);
+        assert_eq!(t.cell_text("Link", &json!(9)).unwrap(), "1");
+    }
 
     #[test]
     fn parse_typed() {

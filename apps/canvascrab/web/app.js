@@ -1,20 +1,18 @@
-import { $, esc, encPath, api, boot, toast, icon, hydrateIcons } from "/crab-shell.js";
+import { $, esc, encPath, api, boot, toast, fail, decode, dialogPrompt, icon, hydrateIcons } from "/crab-shell.js";
 import { t } from "/i18n.js";
 import { CanvasEditor } from "/canvas.js";
 
 let editor = null;
 let current = null;
-let notes = [];
+let mindcrab = null; // address of the full app, which can open notes
 
 async function loadList() {
-  const [cRes, nRes] = await Promise.all([api("GET", "/api/canvases"), api("GET", "/api/notes")]);
-  notes = nRes.notes || [];
-  const list = cRes.canvases || [];
+  const list = (await api("GET", "/api/canvases")).canvases || [];
   $("#canvas-list").innerHTML = list.length
     ? list
         .map(
           (p) =>
-            `<li><div class="tree-row${p === current ? " on" : ""}" data-path="${esc(p)}">${icon("dashboard")}<span class="name">${esc(p.replace(/\.canvas$/i, ""))}</span></div></li>`
+            `<li><div class="tree-row${p === current ? " on" : ""}" data-path="${esc(p)}"><i data-icon="dashboard">${icon("dashboard")}</i><span class="name">${esc(p.replace(/\.canvas$/i, ""))}</span></div></li>`
         )
         .join("")
     : `<li class="muted body-small" style="padding:12px">Henüz .canvas dosyası yok.</li>`;
@@ -39,31 +37,33 @@ function openCanvas(path) {
     api,
     t,
     I: icon,
-    toast,
     esc,
-    hydrate: hydrateIcons,
-    openNote: (p) => toast("Not: " + p),
-    pickNote: async () => prompt("Not yolu:", notes[0]?.path || ""),
-    noteTitle: (p) => notes.find((n) => n.path === p)?.title || p.split("/").pop().replace(/\.md$/i, ""),
-    resolveName: (name) => notes.find((n) => n.path === name || n.path.endsWith("/" + name))?.path || name,
-    encPath,
+    fail,
+    dialogPrompt,
+    enhance: hydrateIcons,
+    go: (p) => (mindcrab ? open(mindcrab.replace(/\/$/, "") + "/#/n/" + encPath(p), "_blank", "noopener") : toast(p)),
   });
-  editor.load();
+  editor.load().catch(fail);
 }
 
 boot({
   appName: "canvascrab",
   hue: 210,
-  onReady: async () => {
+  onReady: async (session) => {
+    mindcrab = session.apps?.mindcrab || null;
     $("#new-canvas").addEventListener("click", async () => {
       const name = prompt("Yeni tuval adı:", "Tuval");
       if (!name || !name.trim()) return;
-      const r = await api("PUT", "/api/canvas", { path: name.trim(), content: { nodes: [], edges: [] } });
-      await loadList();
-      openCanvas(r.path);
+      try {
+        const r = await api("PUT", "/api/canvas", { path: name.trim(), content: { nodes: [], edges: [] }, expected_hash: "new" });
+        await loadList();
+        openCanvas(r.path);
+      } catch (e) {
+        fail(e.status === 409 ? new Error("Bu adda bir tuval zaten var.") : e);
+      }
     });
     const list = await loadList();
-    const initial = decodeURIComponent(location.hash.slice(1));
+    const initial = decode(location.hash.slice(1));
     if (initial && list.includes(initial)) openCanvas(initial);
     else if (list.length) openCanvas(list[0]);
   },
