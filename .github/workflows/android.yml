@@ -104,11 +104,11 @@ jobs:
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             export MINDCRAB_VERSION="$GITHUB_REF_NAME"
           fi
-          gradle -p android assembleRelease :daycrab:assembleDebug --continue
+          gradle -p android assembleRelease :daycrab:assembleE2e --continue
           mkdir -p dist daycrab-dist e2e-apk
           cp android/app/build/outputs/apk/release/app-release.apk "dist/mindcrab-android-${MINDCRAB_VERSION:-dev}.apk"
           cp android/daycrab/build/outputs/apk/release/daycrab-release.apk "daycrab-dist/daycrab-android-${MINDCRAB_VERSION:-dev}.apk"
-          cp android/daycrab/build/outputs/apk/debug/daycrab-debug.apk e2e-apk/daycrab-debug.apk
+          cp android/daycrab/build/outputs/apk/e2e/daycrab-e2e.apk e2e-apk/daycrab-e2e.apk
           ls -la dist daycrab-dist e2e-apk
 
       # Both apps must carry the same certificate; its fingerprint is printed so two
@@ -138,7 +138,7 @@ jobs:
           path: daycrab-dist/*.apk
           if-no-files-found: error
 
-      # Debug build with a test-only screen, for the emulator check below. Never published.
+      # The release build with test-only screens, for the emulator check below. Never published.
       - uses: actions/upload-artifact@v4
         with:
           name: daycrab-e2e-apk
@@ -166,6 +166,10 @@ jobs:
         with:
           name: daycrab-e2e-apk
           path: e2e-apk
+      - uses: actions/download-artifact@v4
+        with:
+          name: mindcrab-android
+          path: main-apk
       - name: Start a MindCrab server with seeded data
         run: |
           cargo build -p mindcrab
@@ -191,7 +195,8 @@ jobs:
         uses: reactivecircus/android-emulator-runner@v2
         env:
           E2E_VAULT: ${{ runner.temp }}/vault
-          E2E_APK: e2e-apk/daycrab-debug.apk
+          E2E_APK: e2e-apk/daycrab-e2e.apk
+          E2E_MAIN_APK_DIR: main-apk
           E2E_OUT: e2e-out
         with:
           api-level: 34

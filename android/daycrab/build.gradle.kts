@@ -35,12 +35,26 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "../proguard-rules.pro")
             // Without a key the release APK stays unsigned instead of quietly getting the
             // public debug key; local testing uses assembleDebug.
             signingConfig = signingConfigs.getByName("release").takeIf { it.storeFile != null }
         }
     }
+
+    // What the emulator check in CI drives: the release build plus the test-only screens.
+    buildTypes.create("e2e") {
+        initWith(buildTypes.getByName("release"))
+        signingConfig = signingConfigs.getByName("debug")
+        matchingFallbacks += "release"
+    }
+    sourceSets.getByName("e2e") {
+        java.srcDir("src/debug/java")
+        manifest.srcFile("src/debug/AndroidManifest.xml")
+    }
+
+    sourceSets.getByName("main").java.srcDir("../shared/java")
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

@@ -12,7 +12,7 @@
 - **Web app:** links from other sites can't create notes without asking. Offline copies are dropped after 30 days without reaching the server.
 - **DayCrab, CanvasCrab, DocsCrab and IntCrab on their own:** the calendar, text and note cards, sharing, images and the connection page work again.
 - **TideCrab:** sign-in with a platform is tied to the browser that started it; tokens and keys are kept out of error messages.
-- **Android:** only `https://` server addresses (plain `http://` just for the phone itself, `127.0.0.1`); a wrong year or a huge repeat interval no longer freezes or crashes the app; release builds without a signing key stay unsigned.
+- **Android:** only `https://` server addresses (plain `http://` just for the phone itself, `127.0.0.1`); a wrong year or a huge repeat interval no longer freezes or crashes the app; release builds without a signing key stay unsigned. The server token is encrypted with a key from the phone's keystore (signed-in phones stay signed in), and release builds leave out unused code.
 
 **Connections for your own devices.** A connection limited to folders can now be allowed to see hidden notes (`ai: false`, `.mcpignore`) in those folders, so an app of yours can file private data that no AI connection can read. Off by default, also for existing connections.
 

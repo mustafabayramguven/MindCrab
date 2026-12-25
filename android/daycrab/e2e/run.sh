@@ -102,6 +102,22 @@ check "quick add reached the server" grep -rq 'ders calis' "$VAULT/Journal"
 check "habit +1 reached the server" grep -q "log $(date +%F) su +1" "$VAULT/DayCrab/Habits.md"
 end
 
+step mindcrab
+# The notebook app's release APK starts and reaches the Rust core and the keystore.
+adb install -r -g "$(ls "${E2E_MAIN_APK_DIR:?}"/*.apk | head -1)"
+adb shell am start -W -n app.mindcrab/.ui.MainActivity
+shot 17-mindcrab 6
+check "mindcrab runs" test -n "$(adb shell pidof app.mindcrab)"
+end
+
+step token
+# Last: root restarts adbd. The token must be on the phone only encrypted.
+adb root >/dev/null; sleep 3; adb wait-for-device
+conf="$(adb shell cat /data/data/app.daycrab/files/daycrab/config.json)"
+check "token is sealed" grep -q '"sealed"' <<<"$conf"
+check "token is not in the clear" bash -c '! grep -q e2e-token <<<"$1"' _ "$conf"
+end
+
 adb logcat -d | grep -E "DayCrab|AndroidRuntime|FATAL" | tail -200 > "$OUT/logcat.txt" || true
 check "no crash" no_crash
 # Small copies of the screenshots in the log, so they can be read without the artifact.

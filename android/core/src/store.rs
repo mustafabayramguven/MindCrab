@@ -7,11 +7,31 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+/// The phone's keystore: seals the token before it goes to disk. `None` = it failed.
+#[uniffi::export(with_foreign)]
+pub trait TokenBox: Send + Sync {
+    fn seal(&self, plain: String) -> Option<String>;
+    fn unseal(&self, sealed: String) -> Option<String>;
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct Config {
     pub server_url: String,
     pub token: String,
+}
+
+/// `config.json`. The token is in `sealed`; in the clear only without a [`TokenBox`] and
+/// in files of older versions, until [`Store::set_token_box`] seals it.
+#[derive(Default, Serialize, Deserialize)]
+struct ConfigFile {
+    #[serde(default)]
+    server_url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sealed: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -81,6 +101,9 @@ fn journal() -> String {
 
 pub struct Store {
     root: PathBuf,
+    token_box: RwLock<Option<Arc<dyn TokenBox>>>,
+    /// The last (sealed, plain) pair, so the keystore isn't asked at every call.
+    opened: Mutex<Option<(String, String)>>,
 }
 
 /// A note path from the server, accepted only as a plain relative `.md` path.
@@ -100,7 +123,11 @@ impl Store {
     pub fn open(dir: &str) -> Result<Self, CoreError> {
         let root = PathBuf::from(dir);
         fs::create_dir_all(root.join("vault"))?;
-        Ok(Store { root })
+        Ok(Store {
+            root,
+            token_box: RwLock::default(),
+            opened: Mutex::default(),
+        })
     }
 
     fn write_atomic(&self, path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
@@ -120,15 +147,69 @@ impl Store {
         Ok(())
     }
 
-    pub fn load_config(&self) -> Config {
+    fn config_file(&self) -> ConfigFile {
         fs::read(self.root.join("config.json"))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default()
     }
 
+    fn token_box(&self) -> Option<Arc<dyn TokenBox>> {
+        self.token_box
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// Seals from now on, and at once a token an older version left in the clear. If the
+    /// keystore refuses, that one stays as it is, so nobody is signed out by an update.
+    pub fn set_token_box(&self, b: Arc<dyn TokenBox>) {
+        *self.token_box.write().unwrap_or_else(|p| p.into_inner()) = Some(b);
+        let f = self.config_file();
+        if !f.token.is_empty() {
+            let _ = self.save_config(&Config {
+                server_url: f.server_url,
+                token: f.token,
+            });
+        }
+    }
+
+    /// A token that can't be unsealed (the key is gone) reads as empty: sign in again.
+    pub fn load_config(&self) -> Config {
+        let f = self.config_file();
+        let token = match f.sealed {
+            None => f.token,
+            Some(sealed) => {
+                let mut opened = self.opened.lock().unwrap_or_else(|p| p.into_inner());
+                if opened.as_ref().is_none_or(|(s, _)| *s != sealed) {
+                    *opened = self
+                        .token_box()
+                        .and_then(|b| b.unseal(sealed.clone()))
+                        .map(|plain| (sealed, plain));
+                }
+                opened.as_ref().map(|(_, t)| t.clone()).unwrap_or_default()
+            }
+        };
+        Config {
+            server_url: f.server_url,
+            token,
+        }
+    }
+
     pub fn save_config(&self, c: &Config) -> Result<(), CoreError> {
-        self.write_atomic(&self.root.join("config.json"), &serde_json::to_vec(c)?)
+        let mut f = ConfigFile {
+            server_url: c.server_url.clone(),
+            ..Default::default()
+        };
+        match self.token_box() {
+            Some(b) if !c.token.is_empty() => {
+                f.sealed = Some(b.seal(c.token.clone()).ok_or_else(|| CoreError::Storage {
+                    msg: "the phone's keystore could not encrypt the token".into(),
+                })?);
+            }
+            _ => f.token = c.token.clone(),
+        }
+        self.write_atomic(&self.root.join("config.json"), &serde_json::to_vec(&f)?)
     }
 
     pub fn load_state(&self) -> State {
@@ -189,6 +270,51 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Reversed(bool);
+    impl TokenBox for Reversed {
+        fn seal(&self, plain: String) -> Option<String> {
+            self.0.then(|| plain.chars().rev().collect())
+        }
+        fn unseal(&self, sealed: String) -> Option<String> {
+            self.seal(sealed)
+        }
+    }
+
+    #[test]
+    fn the_token_is_sealed_on_disk() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().to_string_lossy().to_string();
+        let raw = || fs::read_to_string(d.path().join("config.json")).unwrap();
+        let c = Config {
+            server_url: "https://x".into(),
+            token: "gizli-anahtar".into(),
+        };
+        // Written by an older version; a broken keystore leaves it usable.
+        fs::write(
+            d.path().join("config.json"),
+            r#"{"server_url":"https://x","token":"gizli-anahtar"}"#,
+        )
+        .unwrap();
+        let s = Store::open(&dir).unwrap();
+        s.set_token_box(Arc::new(Reversed(false)));
+        assert_eq!(s.load_config().token, "gizli-anahtar");
+        assert!(s.save_config(&c).is_err(), "never silently in the clear");
+        // A working one seals it at once.
+        s.set_token_box(Arc::new(Reversed(true)));
+        assert!(!raw().contains("gizli-anahtar"), "{}", raw());
+        assert_eq!(s.load_config().token, "gizli-anahtar");
+        // After a restart too; with the key gone the address stays, the token doesn't.
+        let s = Store::open(&dir).unwrap();
+        assert_eq!(s.load_config().token, "");
+        s.set_token_box(Arc::new(Reversed(true)));
+        assert_eq!(s.load_config().token, "gizli-anahtar");
+        let s = Store::open(&dir).unwrap();
+        s.set_token_box(Arc::new(Reversed(false)));
+        let c = s.load_config();
+        assert_eq!((c.server_url.as_str(), c.token.as_str()), ("https://x", ""));
+        s.save_config(&Config::default()).unwrap(); // signing out always works
+    }
 
     #[cfg(unix)]
     #[test]

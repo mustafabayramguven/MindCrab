@@ -1,14 +1,15 @@
 <!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><script>
 // Host for live HTML blocks. Served with a sandbox CSP: it runs in an opaque origin,
-// receives the HTML from the page that framed it and reports its height back.
-addEventListener("message", function h(e) {
-  if (e.source !== parent || !e.data || e.data.type !== "mc-html") return;
-  removeEventListener("message", h);
+// takes the HTML from its own name and reports its height to the page that framed it.
+// (After the load: while this page is still parsed, document.open() does nothing.)
+addEventListener("load", function () {
+  var html = decodeURIComponent(name);
+  name = "";
   var size = "<script>(function(){function p(){parent.postMessage({type:'mc-height',h:Math.ceil(document.documentElement.scrollHeight)},'*')}" +
     "try{new ResizeObserver(p).observe(document.documentElement)}catch(_){}addEventListener('load',p);setTimeout(p,50);p()})()<\/script>";
   document.open();
-  document.write(String(e.data.html) + size);
+  document.write(html + size);
   document.close();
-});
+}, { once: true });
 </script></body></html>
