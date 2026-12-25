@@ -601,7 +601,7 @@ pub fn fetch(h: &Http, token: &str, id: &str, o: &Options) -> Result<Snapshot> {
                 Slice {
                     kind,
                     value,
-                    share: (t > 0.0).then(|| x * 100.0 / t),
+                    share: (t > 0.0).then_some(x * 100.0 / t),
                     ..Default::default()
                 },
             ));
