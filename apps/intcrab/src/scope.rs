@@ -4,7 +4,8 @@
 //! (or `mcp: false` / `private: true`), or when its path matches a pattern in
 //! `<vault>/.mcpignore` (gitignore-style: `Özel/`, `Sağlık/**`, `*.secret.md`,
 //! `!Özel/paylaşılabilir.md`). On top of that every connection can be limited to
-//! some folders and/or be read-only.
+//! some folders and/or be read-only. A connection for the owner's own app or device
+//! can be opened to the hidden notes of its folders.
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -144,6 +145,10 @@ pub struct Scope {
     /// Shown in history as `mcp:<name>`.
     pub name: String,
     pub read_only: bool,
+    /// Notes hidden from AI clients are open to it, inside its folders. For the owner's
+    /// own apps and devices, which file private data; never given to an assistant.
+    #[serde(default)]
+    pub hidden: bool,
     /// `remember` goes to the review queue instead of straight into notes.
     pub review: bool,
     /// The AI is told it may save important facts on its own (off: only when asked).
@@ -161,6 +166,7 @@ impl Scope {
         Self {
             name: name.into(),
             read_only,
+            hidden: false,
             review,
             auto_capture: false,
             profile: Profile::from_flags(review, false),
@@ -272,6 +278,7 @@ mod tests {
         let s = Scope {
             name: "g".into(),
             read_only: false,
+            hidden: false,
             review: false,
             auto_capture: false,
             profile: Profile::Manual,

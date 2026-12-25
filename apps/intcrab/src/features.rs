@@ -26,9 +26,11 @@ pub struct AiView {
 
 impl AiView {
     pub fn can_read(&self, path: &str) -> bool {
-        !self.private.contains(path)
-            && !self.ignore.matches(path)
-            && self.scope.folder_allowed(path)
+        self.scope.folder_allowed(path) && (self.scope.hidden || !self.is_hidden(path))
+    }
+
+    fn is_hidden(&self, path: &str) -> bool {
+        self.private.contains(path) || self.ignore.matches(path)
     }
 
     /// Notes below `prefix` hidden by their own frontmatter (`ai: false` …).
@@ -42,10 +44,7 @@ impl AiView {
 
     /// Writable = readable, inside the scope and the connection isn't read-only.
     pub fn can_write(&self, path: &str) -> bool {
-        !self.scope.read_only
-            && !self.ignore.matches(path)
-            && self.scope.folder_allowed(path)
-            && !self.private.contains(path)
+        !self.scope.read_only && self.can_read(path)
     }
 }
 
@@ -286,17 +285,18 @@ impl App {
         &self,
         name: &str,
         read_only: bool,
+        hidden: bool,
         profile: Profile,
         folders: &[String],
     ) -> AResult<(i64, String)> {
         let name = clean_name(name)?;
-        let folders = clean_folders(folders)?;
+        let folders = clean_folders(folders, hidden)?;
         let mut buf = [0u8; 24];
         getrandom::fill(&mut buf).map_err(|e| anyhow::anyhow!("random: {e}"))?;
         let token = format!("mcc_{}", hex::encode(buf));
         let id = self
             .idx()
-            .add_connection(&name, &token, read_only, profile, &folders)?;
+            .add_connection(&name, &token, read_only, hidden, profile, &folders)?;
         Ok((id, token))
     }
 
@@ -305,6 +305,7 @@ impl App {
         id: i64,
         name: &str,
         read_only: bool,
+        hidden: bool,
         profile: Profile,
         folders: &[String],
     ) -> AResult<()> {
@@ -312,8 +313,9 @@ impl App {
             id,
             &clean_name(name)?,
             read_only,
+            hidden,
             profile,
-            &clean_folders(folders)?,
+            &clean_folders(folders, hidden)?,
         )?;
         if ok {
             Ok(())
@@ -847,13 +849,19 @@ fn clean_name(name: &str) -> AResult<String> {
     Ok(n.trim().replace(' ', "-").to_lowercase())
 }
 
-fn clean_folders(folders: &[String]) -> AResult<Vec<String>> {
-    folders
+fn clean_folders(folders: &[String], hidden: bool) -> AResult<Vec<String>> {
+    let folders: Vec<String> = folders
         .iter()
         .map(|f| f.trim().trim_matches('/'))
         .filter(|f| !f.is_empty())
         .map(|f| Vault::clean(f).map_err(|e| AppError::BadRequest(e.to_string())))
-        .collect()
+        .collect::<AResult<_>>()?;
+    if hidden && folders.is_empty() {
+        return Err(AppError::BadRequest(
+            "a connection that sees hidden notes must be limited to folders".into(),
+        ));
+    }
+    Ok(folders)
 }
 
 #[cfg(test)]
@@ -1036,6 +1044,7 @@ mod tests {
         let s = Scope {
             name: "g".into(),
             read_only: true,
+            hidden: false,
             review: false,
             auto_capture: false,
             profile: Profile::Manual,

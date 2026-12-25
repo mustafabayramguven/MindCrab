@@ -627,7 +627,7 @@ impl Ctx<'_> {
                         Slice {
                             kind: format!("{who} {kind}"),
                             value,
-                            share: (total > 0).then(|| n as f64 * 100.0 / total as f64),
+                            share: (total > 0).then_some(n as f64 * 100.0 / total as f64),
                             count: Some(n),
                             ..Default::default()
                         },

@@ -913,6 +913,8 @@ struct ConnReq {
     #[serde(default)]
     read_only: bool,
     #[serde(default)]
+    hidden: bool,
+    #[serde(default)]
     review: bool,
     #[serde(default)]
     auto_capture: bool,
@@ -942,7 +944,8 @@ async fn list_connections(State(st): St) -> ApiResult<Json<Value>> {
 
 async fn create_connection(State(st): St, Json(r): Json<ConnReq>) -> ApiResult<Json<Value>> {
     run(&st, move |app| {
-        let (id, token) = app.create_connection(&r.name, r.read_only, r.profile()?, &r.folders)?;
+        let (id, token) =
+            app.create_connection(&r.name, r.read_only, r.hidden, r.profile()?, &r.folders)?;
         Ok(Json(json!({"id": id, "token": token})))
     })
     .await
@@ -954,7 +957,7 @@ async fn update_connection(
     Json(r): Json<ConnReq>,
 ) -> ApiResult<Json<Value>> {
     run(&st, move |app| {
-        app.update_connection(id, &r.name, r.read_only, r.profile()?, &r.folders)?;
+        app.update_connection(id, &r.name, r.read_only, r.hidden, r.profile()?, &r.folders)?;
         Ok(Json(json!({"ok": true})))
     })
     .await
