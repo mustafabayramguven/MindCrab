@@ -1,4 +1,4 @@
-import { $, $$, esc, encPath, api, boot, toast, fail, dialogPrompt, icon, hydrateIcons } from "/crab-shell.js";
+import { $, $$, esc, encPath, api, boot, toast, fail, dialogPrompt, decode, icon, hydrateIcons } from "/crab-shell.js";
 import { t, LANG } from "/i18n.js";
 import { createCalendar } from "/calendar.js";
 
@@ -106,7 +106,7 @@ async function route() {
   try {
     if (h.startsWith("#/tasks")) await showTasks();
     else if (h.startsWith("#/journal")) await showJournal();
-    else if (h.startsWith("#/n/")) await showJournal(decodeURIComponent(h.slice(4))); // "in <note>" of an event
+    else if (h.startsWith("#/n/")) await showJournal(decode(h.slice(4))); // "in <note>" of an event
     else await showCalendar();
   } catch (e) { fail(e); }
 }

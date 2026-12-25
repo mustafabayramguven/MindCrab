@@ -200,8 +200,13 @@ fn not_found(p: &str) -> AppError {
 impl App {
     // ------------------------------------------------------------ privacy
 
-    pub fn ai_ignore_text(&self) -> String {
-        std::fs::read_to_string(self.vault.root().join(IGNORE_FILE)).unwrap_or_default()
+    /// The rules for the settings page. Unreadable ones are an error: shown as empty, the
+    /// next save would wipe them.
+    pub fn ai_ignore_text(&self) -> AResult<String> {
+        match std::fs::read_to_string(self.vault.root().join(IGNORE_FILE)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+            r => Ok(r.map_err(anyhow::Error::from)?),
+        }
     }
 
     pub fn set_ai_ignore(&self, text: &str) -> AResult<()> {
@@ -1118,7 +1123,7 @@ mod tests {
             assert!(!v.can_read(hidden), "{rules}");
             assert_eq!(a.ai_hidden_paths().unwrap(), vec![hidden.to_string()]);
         }
-        assert_eq!(a.ai_ignore_text(), "A/\n");
+        assert_eq!(a.ai_ignore_text().unwrap(), "A/\n");
         let leftovers: Vec<String> = std::fs::read_dir(d.path())
             .unwrap()
             .filter_map(Result::ok)
