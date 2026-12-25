@@ -16,6 +16,7 @@ use crab_http::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -207,7 +208,16 @@ async fn mcp_auth(
 async fn mcp_post(State(st): St, ext: Extensions, headers: HeaderMap, body: Bytes) -> Response {
     let auth = mcp_auth(&st, &ext, &headers, bearer(&headers)).await;
     match auth {
-        Ok(scope) => mcp_dispatch(st, headers, body, scope).await,
+        Ok(scope) => {
+            mcp_dispatch(
+                st,
+                &headers,
+                body,
+                scope,
+                bearer(&headers).unwrap_or_default(),
+            )
+            .await
+        }
         Err(r) => r,
     }
 }
@@ -221,7 +231,7 @@ async fn mcp_post_path(
 ) -> Response {
     let auth = mcp_auth(&st, &ext, &headers, Some(&token)).await;
     match auth {
-        Ok(scope) => mcp_dispatch(st, headers, body, scope).await,
+        Ok(scope) => mcp_dispatch(st, &headers, body, scope, &token).await,
         Err(r) => r,
     }
 }
@@ -245,11 +255,18 @@ fn unsupported_version(headers: &HeaderMap, msg: &Value) -> Option<String> {
         .find(|v| !mcp::SUPPORTED_VERSIONS.contains(&v.as_str()))
 }
 
+/// Where a session is kept: under its id and the token it was opened with, so an id is
+/// worth nothing to another connection.
+fn session_key(token: &str, sid: &str) -> String {
+    hex::encode(Sha256::digest(format!("{sid}\n{token}")))
+}
+
 async fn mcp_dispatch(
     st: Arc<Shared>,
-    headers: HeaderMap,
+    headers: &HeaderMap,
     body: Bytes,
     (scope, named): (Scope, bool),
+    token: &str,
 ) -> Response {
     let msg: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
@@ -263,7 +280,7 @@ async fn mcp_dispatch(
     };
     // Spec (2025-06-18+): unsupported protocol version → 400. The plain JSON-RPC error
     // (not a 2026 "modern" one) tells dual-era clients to fall back to `initialize`.
-    if let Some(v) = unsupported_version(&headers, &msg) {
+    if let Some(v) = unsupported_version(headers, &msg) {
         let id = msg.get("id").cloned().unwrap_or(Value::Null);
         let message = format!(
             "unsupported MCP-Protocol-Version {v:?}; supported: {} (start with initialize)",
@@ -281,7 +298,7 @@ async fn mcp_dispatch(
     let sid_in = headers
         .get("mcp-session-id")
         .and_then(|h| h.to_str().ok())
-        .map(str::to_string);
+        .map(|sid| session_key(token, sid));
     let fallback = headers
         .get(header::USER_AGENT)
         .and_then(|h| h.to_str().ok())
@@ -291,11 +308,11 @@ async fn mcp_dispatch(
         .to_lowercase();
     let client = sid_in
         .as_ref()
-        .and_then(|sid| {
+        .and_then(|key| {
             st.sessions
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
-                .get(sid)
+                .get(key)
                 .cloned()
         })
         .unwrap_or(fallback);
@@ -324,7 +341,7 @@ async fn mcp_dispatch(
             {
                 map.remove(&old);
             }
-            map.insert(sid.clone(), client);
+            map.insert(session_key(token, &sid), client);
             new_sid = Some(sid);
         }
     }
@@ -349,12 +366,12 @@ async fn mcp_get() -> Response {
     r
 }
 
-fn end_session(st: &Shared, headers: &HeaderMap) -> Response {
+fn end_session(st: &Shared, headers: &HeaderMap, token: &str) -> Response {
     if let Some(sid) = headers.get("mcp-session-id").and_then(|h| h.to_str().ok()) {
         st.sessions
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .remove(sid);
+            .remove(&session_key(token, sid));
     }
     StatusCode::OK.into_response()
 }
@@ -363,7 +380,7 @@ fn end_session(st: &Shared, headers: &HeaderMap) -> Response {
 async fn mcp_delete(State(st): St, ext: Extensions, headers: HeaderMap) -> Response {
     let auth = mcp_auth(&st, &ext, &headers, bearer(&headers)).await;
     match auth {
-        Ok(_) => end_session(&st, &headers),
+        Ok(_) => end_session(&st, &headers, bearer(&headers).unwrap_or_default()),
         Err(r) => r,
     }
 }
@@ -376,7 +393,7 @@ async fn mcp_delete_path(
 ) -> Response {
     let auth = mcp_auth(&st, &ext, &headers, Some(&token)).await;
     match auth {
-        Ok(_) => end_session(&st, &headers),
+        Ok(_) => end_session(&st, &headers, &token),
         Err(r) => r,
     }
 }
@@ -386,7 +403,7 @@ async fn mcp_delete_path(
 async fn get_ai_ignore(State(st): St) -> ApiResult<Json<Value>> {
     run(&st, |app| {
         Ok(Json(json!({
-            "text": app.ai_ignore_text(),
+            "text": app.ai_ignore_text()?,
             "hidden": app.ai_hidden_paths()?,
         })))
     })
@@ -645,6 +662,13 @@ async fn search(State(st): St, Query(q): Query<SearchQ>) -> ApiResult<Json<Value
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_session_belongs_to_its_token() {
+        assert_eq!(session_key("a", "s"), session_key("a", "s"));
+        assert_ne!(session_key("a", "s"), session_key("b", "s"));
+        assert_ne!(session_key("a", "s"), session_key("a", "t"));
+    }
 
     #[test]
     fn protocol_version_header() {

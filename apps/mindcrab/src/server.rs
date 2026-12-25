@@ -486,7 +486,7 @@ async fn mcp_info(State(st): St, headers: HeaderMap) -> Json<Value> {
 async fn get_ai_ignore(State(st): St) -> ApiResult<Json<Value>> {
     run(&st, |app| {
         Ok(Json(
-            json!({"text": app.ai_ignore_text(), "hidden": app.ai_hidden_paths()?}),
+            json!({"text": app.ai_ignore_text()?, "hidden": app.ai_hidden_paths()?}),
         ))
     })
     .await
